@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentpilot-local"
+version = "0.1.0"
+description = "A human-approved local vision agent for browser tasks"
+requires-python = ">=3.10"
+dependencies = ["playwright>=1.49,<2"]
+license = {text = "MIT"}
+
+[project.scripts]
+agentpilot = "agentpilot.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agentpilot*"]
