@@ -1,6 +1,7 @@
 import http.client
 import json
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -141,3 +142,37 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertEqual(validate_mobile_origin('https://computer.test-tail.ts.net/'), 'https://computer.test-tail.ts.net')
         for value in ('http://computer.test-tail.ts.net', 'https://evil.example', 'https://ts.net', 'https://computer.test-tail.ts.net/path', 'https://user@computer.test-tail.ts.net', 'https://computer.test-tail.ts.net?x=1'):
             with self.subTest(value=value), self.assertRaises(ValueError): validate_mobile_origin(value)
+
+    def test_simulated_phone_approval_controls_only_the_fake_desktop(self):
+        class FakeDesktop:
+            def __init__(self): self.executed = []
+            def capture(self): return b'synthetic screen', (1280, 800)
+            def execute(self, action, _size): self.executed.append(action)
+        fake = FakeDesktop()
+        allowed = {'supported': True, 'screen': True, 'accessibility': True, 'dependency': True}
+        server = WorkbenchServer(('127.0.0.1', 0), Handler, history_path=':memory:', desktop_enabled=True, mobile_origin='https://computer.test-tail.ts.net')
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        headers = {'Host': 'computer.test-tail.ts.net', 'Origin': 'https://computer.test-tail.ts.net', 'X-AgentPilot-Token': server.mobile_token, 'Tailscale-User-Login': 'test@example.com'}
+        def post(path, body):
+            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+            connection.request('POST', path, body=json.dumps(body), headers=headers)
+            response = connection.getresponse(); status = response.status; response.read(); connection.close(); return status
+        def wait_for(predicate):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if predicate(): return
+                time.sleep(.01)
+            self.fail('Fake desktop did not reach expected state')
+        try:
+            proposals = [{'action': 'click', 'x': 10, 'y': 20}, {'action': 'finish', 'summary': 'Done'}]
+            with patch('agentpilot.desktop.permissions', return_value=allowed), patch('agentpilot.desktop.NativeDesktop', return_value=fake), patch('agentpilot.desktop.propose_desktop', side_effect=proposals), patch('agentpilot.desktop.target_unchanged', return_value=True):
+                self.assertEqual(post('/api/desktop/start', {'task': 'Synthetic task', 'model': 'local', 'consent': True}), 200)
+                wait_for(lambda: server.desktop.snapshot()['status'] == 'approval')
+                self.assertEqual(fake.executed, [])
+                self.assertEqual(post('/api/desktop/decision', {'approved': True, 'run_id': server.desktop.run_id, 'step': 1}), 200)
+                wait_for(lambda: server.desktop.snapshot()['status'] == 'approval' and server.desktop.snapshot()['step'] == 2)
+                self.assertEqual(len(fake.executed), 1)
+                self.assertEqual(post('/api/desktop/decision', {'approved': True, 'run_id': server.desktop.run_id, 'step': 2}), 200)
+                wait_for(lambda: server.desktop.snapshot()['status'] == 'finished')
+        finally:
+            server.shutdown(); thread.join(); server.server_close()
