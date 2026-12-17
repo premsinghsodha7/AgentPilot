@@ -40,7 +40,7 @@ def repeats_last_execution(proposal, history):
 class Session:
     def __init__(self):
         self.lock = threading.Condition()
-        self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
+        self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "task": None, "model": None, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
         self.answer = None
         self.pending_task = None
         self.resume_requested = False
@@ -86,7 +86,7 @@ class Session:
             self.pending_task = None
             self.retry_guidance = ""
             self.run_id += 1
-            self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
+            self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "task": task.strip(), "model": model, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
         threading.Thread(target=self.run, args=(url, task, hosts, model, max_steps, control_hints), daemon=True).start()
 
     def decide(self, approved, step, run_id, guidance="", target_id=None):
@@ -119,7 +119,7 @@ class Session:
                 raise ValueError("This browser session is no longer ready for a follow-up.")
             self.pending_task = task.strip()
             self.run_id += 1
-            self.state.update(status="continuing", step=0, message="Preparing the follow-up on the current page.", action=None)
+            self.state.update(status="continuing", step=0, task=self.pending_task, message="Preparing the follow-up on the current page.", action=None)
             self.lock.notify_all()
 
     def wait_for_followup(self, page, summary, step, status="finished"):
