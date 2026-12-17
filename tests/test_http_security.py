@@ -58,6 +58,14 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/chat/send", {"Origin": origin, "X-AgentPilot-Token": token}, body), 200)
             send.assert_called_once_with("local", "hello")
 
+    def test_cancelling_download_does_not_stop_desktop_session(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        headers = {"Origin": origin, "X-AgentPilot-Token": self.server.token}
+        with patch.object(self.server.download, "cancel") as cancel, patch.object(self.server.desktop, "stop") as stop:
+            self.assertEqual(self.request("POST", "/api/download/cancel", headers, '{}'), 200)
+            cancel.assert_called_once()
+            stop.assert_not_called()
+
     def test_revoke_rotates_token_and_invalidates_old_access(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         old = self.server.token

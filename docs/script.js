@@ -1,18 +1,10 @@
-const commands={unix:`git clone https://github.com/premsinghsodha7/AgentPilot.git
-cd AgentPilot
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-python -m playwright install chromium
-ollama pull qwen3.5:4b
-agentpilot-workbench`,windows:`git clone https://github.com/premsinghsodha7/AgentPilot.git
-cd AgentPilot
-py -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
-pip install -e .
-python -m playwright install chromium
-ollama pull qwen3.5:4b
-agentpilot-workbench`};
+const commands={unix:`python3 -m venv ~/.agentpilot/companion-venv
+~/.agentpilot/companion-venv/bin/python -m pip install --upgrade https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip
+~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium
+~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,windows:`py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"
+& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip
+& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium
+& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`};
 const output=document.getElementById('commands'),choice=document.getElementById('platform'),copy=document.getElementById('copy');function update(){output.textContent=commands[choice.value]}choice.addEventListener('change',update);copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(output.textContent);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy commands',2000)}catch{copy.textContent='Select and copy the commands'}});update();
 const layers={observe:['A fresh view, each step','A screenshot of the dedicated Chromium window is sent to the local model for the next proposal.'],reason:['A proposal you can inspect','The model suggests one action. AgentPilot validates the action type, coordinates, and navigation destination.'],approve:['A decision that stays yours','Review the current view and exact proposal. Request a revision, approve the action, or stop at any point.'],act:['A bounded action loop','The approved action runs in a temporary browser profile, then the agent observes again. Sessions have a configurable proposal limit.']};
 document.querySelectorAll('[data-layer]').forEach(button=>button.addEventListener('click',()=>{const key=button.dataset.layer;document.querySelectorAll('[data-layer]').forEach(b=>{const active=b===button;b.classList.toggle('selected',active);b.setAttribute('aria-pressed',String(active))});document.querySelectorAll('[data-node]').forEach(n=>n.classList.toggle('active',n.dataset.node===key));document.getElementById('arch-title').textContent=layers[key][0];document.getElementById('arch-text').textContent=layers[key][1]}));
