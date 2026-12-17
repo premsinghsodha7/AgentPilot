@@ -12,6 +12,7 @@ def propose(base_url: str, model: str, task: str, screenshot: bytes, history: li
     payload = {
         "model": model,
         "stream": False,
+        "think": False,
         "format": "json",
         "options": {"temperature": 0},
         "messages": [
