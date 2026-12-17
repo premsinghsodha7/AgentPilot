@@ -32,12 +32,14 @@ def resolve_target(proposal, controls):
     if not isinstance(proposal, dict) or "target" not in proposal:
         return proposal
     target = proposal["target"]
-    if proposal.get("action") not in {"click", "type"} or type(target) is not int:
-        raise ValueError("Control target must be an integer for a click or type action")
+    if isinstance(target, str) and target.isascii() and target.isdigit() and len(target) <= 3:
+        target = int(target)
+    if proposal.get("action") not in {"click", "type", "press"} or type(target) is not int:
+        raise ValueError('For click, type, or press, target must be a visible control ID; press may omit target to use current focus')
     matches = [item for item in controls if item["id"] == target]
     if not matches:
         raise ValueError("Control target is not in the current visible control list")
     chosen = matches[0]
-    if proposal["action"] == "type" and chosen.get("kind") not in {"input", "text", "email", "search", "url", "tel", "number", "textarea"}:
-        raise ValueError("Type actions require a visible text-entry control")
+    if proposal["action"] in {"type", "press"} and chosen.get("kind") not in {"input", "text", "email", "search", "url", "tel", "number", "textarea"}:
+        raise ValueError("Targeted typing and keypresses require a visible text-entry control")
     return {**proposal, "x": chosen["x"], "y": chosen["y"]}

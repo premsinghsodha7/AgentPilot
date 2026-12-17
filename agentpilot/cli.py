@@ -22,6 +22,8 @@ def execute(page, action: dict):
         page.mouse.click(action["x"], action["y"])
         page.keyboard.insert_text(action["text"])
     elif kind == "press":
+        if "x" in action:
+            page.mouse.click(action["x"], action["y"])
         page.keyboard.press(action["key"])
     elif kind == "scroll":
         page.mouse.move(action["x"], action["y"])

@@ -1,11 +1,14 @@
 const fragmentToken = location.hash.slice(1);
 const isTokenFragment = /^[A-Za-z0-9_-]{43}$/.test(fragmentToken);
 if (isTokenFragment) sessionStorage.setItem('agentpilot-token', fragmentToken);
-const token = isTokenFragment ? fragmentToken : (sessionStorage.getItem('agentpilot-token') || '');
+let token = isTokenFragment ? fragmentToken : (sessionStorage.getItem('agentpilot-token') || '');
 if (isTokenFragment) history.replaceState(null, '', location.pathname + location.search);
 const $ = id => document.getElementById(id);
 let current = null, previous = '', pickerKey = '', chatCurrent = null, chatPrevious = '';
 let automaticHost = 'example.com';
+let pollGeneration = 0;
+let lastDownloadStatus = '';
+let desktopCurrent = null;
 
 async function api(path, data) {
   const options = {headers: {'X-AgentPilot-Token': token}};
@@ -23,13 +26,13 @@ async function api(path, data) {
 function render(s) {
   current = s;
   const active = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'finished', 'limit_reached', 'stopping'].includes(s.status);
-  const canTarget = s.status === 'approval' && ['click', 'type'].includes(s.action?.action) && s.controls?.length;
+  const canTarget = s.status === 'approval' && (['click', 'type'].includes(s.action?.action) || (s.action?.action === 'press' && 'x' in s.action)) && s.controls?.length;
   const key = canTarget ? `${s.run_id}:${s.step}` : '';
   if (key !== pickerKey) {
     const defaultOption = document.createElement('option');
     defaultOption.value = '';
     defaultOption.textContent = 'Use model coordinates';
-    const choices = (canTarget ? s.controls : []).filter(control => s.action.action !== 'type' || ['input', 'text', 'email', 'search', 'url', 'tel', 'number', 'textarea'].includes(control.kind)).map(control => {
+    const choices = (canTarget ? s.controls : []).filter(control => !['type', 'press'].includes(s.action.action) || ['input', 'text', 'email', 'search', 'url', 'tel', 'number', 'textarea'].includes(control.kind)).map(control => {
       const option = document.createElement('option');
       option.value = String(control.id);
       option.textContent = `${control.id}. ${control.label || control.kind} (${control.kind}, ${control.x}, ${control.y})`;
@@ -60,7 +63,7 @@ function render(s) {
   if (s.screenshot) $('image').src = `data:image/png;base64,${s.screenshot}`;
   $('screen-frame').hidden = !s.screenshot;
   document.querySelector('.screen-empty').hidden = !!s.screenshot;
-  const target = s.status === 'approval' && preview && ['click', 'type', 'scroll'].includes(preview.action);
+  const target = s.status === 'approval' && preview && (['click', 'type', 'scroll'].includes(preview.action) || (preview.action === 'press' && 'x' in preview));
   $('target').hidden = !target;
   if (target) {
     $('target').style.left = `${preview.x / 1280 * 100}%`;
@@ -75,10 +78,11 @@ function render(s) {
   }
 }
 async function pollOnce() { render(await api('/api/state')); }
-async function poll() {
+async function poll(generation) {
+  if (generation !== pollGeneration) return;
   try { await pollOnce(); $('error').textContent = ''; }
   catch (e) { $('error').textContent = `Cannot reach local workbench: ${e.message}`; }
-  setTimeout(poll, 1300);
+  setTimeout(() => poll(generation), 1300);
 }
 function renderChat(state) {
   chatCurrent = state;
@@ -99,10 +103,11 @@ function renderChat(state) {
   $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
   chatPrevious = key;
 }
-async function pollChat() {
+async function pollChat(generation) {
+  if (generation !== pollGeneration) return;
   try { renderChat(await api('/api/chat')); }
   catch (e) { $('chatStatus').textContent = `Cannot reach local chat: ${e.message}`; }
-  setTimeout(pollChat, 1300);
+  setTimeout(() => pollChat(generation), 1300);
 }
 async function models() {
   $('refreshModels').disabled = true;
@@ -127,6 +132,63 @@ async function models() {
   finally { $('refreshModels').disabled = false; }
 }
 $('refreshModels').addEventListener('click', models);
+async function pollDownload(generation) {
+  if (generation !== pollGeneration) return;
+  try {
+    const state = await api('/api/download');
+    const busy = ['starting', 'downloading', 'cancelling'].includes(state.status);
+    $('downloadStart').disabled = busy; $('downloadCancel').disabled = !['starting', 'downloading'].includes(state.status);
+    const progress = state.total ? ` · current layer ${Math.min(100, Math.round(state.completed / state.total * 100))}%` : '';
+    $('downloadStatus').textContent = `${state.message}${progress}`;
+    if (state.status === 'finished' && lastDownloadStatus && lastDownloadStatus !== 'finished') models();
+    lastDownloadStatus = state.status;
+  } catch (err) { $('downloadStatus').textContent = err.message; }
+  setTimeout(() => pollDownload(generation), 1300);
+}
+$('downloadForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('/api/download/start', {model: $('downloadModel').value.trim()}); $('downloadStatus').textContent = 'Starting download…'; }
+  catch (err) { $('downloadStatus').textContent = err.message; }
+});
+$('downloadCancel').addEventListener('click', async () => {
+  try { await api('/api/download/cancel', {}); } catch (err) { $('downloadStatus').textContent = err.message; }
+});
+async function pollDesktop(generation) {
+  if (generation !== pollGeneration) return;
+  try {
+    const state = await api('/api/desktop'); desktopCurrent = state;
+    const p = state.permissions;
+    const busy = ['starting', 'thinking', 'approval', 'executing', 'stopping'].includes(state.status);
+    $('desktopStatus').textContent = state.status.replaceAll('_', ' ').toUpperCase();
+    $('desktopPermissions').textContent = !state.enabled ? 'Disabled. Restart the companion with --desktop to enable this mode.' : !p.supported ? 'Desktop control currently supports macOS only.' : `Screen Recording: ${p.screen ? 'granted' : 'not granted'} · Accessibility: ${p.accessibility ? 'granted' : 'not granted'} · Desktop package: ${p.dependency ? 'installed' : 'not installed'}`;
+    $('desktopStart').disabled = busy || !state.enabled || !p.supported || !p.screen || !p.accessibility || !p.dependency;
+    $('desktopReview').hidden = state.status === 'idle';
+    $('desktopMessage').textContent = state.message;
+    $('desktopApprove').disabled = state.status !== 'approval'; $('desktopDecline').disabled = state.status !== 'approval'; $('desktopStop').disabled = !busy;
+    $('desktopAction').hidden = !state.action; $('desktopAction').textContent = state.action ? JSON.stringify(state.action, null, 2) : '';
+    $('desktopFrame').hidden = !state.screenshot;
+    if (state.screenshot) $('desktopImage').src = `data:image/png;base64,${state.screenshot}`;
+    const target = state.status === 'approval' && state.action && Number.isInteger(state.action.x) && Number.isInteger(state.action.y);
+    $('desktopTarget').hidden = !target;
+    if (target) { $('desktopTarget').style.left = `${state.action.x / 1280 * 100}%`; $('desktopTarget').style.top = `${state.action.y / 800 * 100}%`; }
+    $('desktopEvents').replaceChildren(...state.events.map(event => { const li = document.createElement('li'); li.textContent = event; return li; }));
+  } catch (err) { $('desktopPermissions').textContent = err.message; }
+  setTimeout(() => pollDesktop(generation), 1300);
+}
+$('desktopForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('/api/desktop/start', {model: $('desktopModel').value, task: $('desktopTask').value, consent: $('desktopConsent').checked, max_steps: 12}); }
+  catch (err) { $('desktopPermissions').textContent = err.message; }
+});
+for (const [id, approved] of [['desktopApprove', true], ['desktopDecline', false]]) {
+  $(id).addEventListener('click', async () => {
+    try { await api('/api/desktop/decision', {approved, run_id: desktopCurrent.run_id, step: desktopCurrent.step}); $(id).disabled = true; }
+    catch (err) { $('desktopMessage').textContent = err.message; }
+  });
+}
+$('desktopStop').addEventListener('click', async () => {
+  try { await api('/api/desktop/stop', {}); } catch (err) { $('desktopMessage').textContent = err.message; }
+});
 $('catalogForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('catalogSearch').disabled = true; $('catalogStatus').textContent = 'Searching Hugging Face…';
@@ -213,4 +275,32 @@ $('export').addEventListener('click', () => {
   const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-activity.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-poll(); pollChat(); models();
+function showPairing(message = '') {
+  pollGeneration++;
+  $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false;
+  $('pairStatus').textContent = message;
+}
+async function connect() {
+  try {
+    await api('/api/state');
+    sessionStorage.setItem('agentpilot-token', token);
+    $('pairing').hidden = true; $('workbenchHeader').hidden = false; $('workbenchMain').hidden = false;
+    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); models();
+  } catch (_) {
+    sessionStorage.removeItem('agentpilot-token'); token = '';
+    showPairing('Enter the current companion code to connect.');
+  }
+}
+$('pairForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const value = $('pairCode').value.trim(); $('pairCode').value = '';
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) { showPairing('The companion code has an invalid format.'); return; }
+  token = value; await connect();
+});
+$('revoke').addEventListener('click', async () => {
+  try {
+    await api('/api/revoke', {}); sessionStorage.removeItem('agentpilot-token'); token = '';
+    showPairing('Access revoked. A new private code is printed in the companion terminal.');
+  } catch (err) { $('error').textContent = err.message; }
+});
+if (token) connect(); else showPairing();
