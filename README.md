@@ -2,6 +2,8 @@
 
 An experimental browser agent that connects a local vision model to a dedicated Chromium session. Its local workbench displays the browser view and proposed action for human approval; a separate terminal mode can record an audit trail containing event metadata only.
 
+**[Visit the project website](https://agentpilot-prem.premsinghsodha7.chatgpt.site)** for setup instructions, model links, and safety boundaries.
+
 ## What it demonstrates
 
 - Screen → vision model → validated action → human approval → browser → next screen loop.
@@ -28,7 +30,7 @@ For the terminal interface, run `agentpilot --url https://example.com --allow-ho
 
 ## Boundaries
 
-This is an early research prototype, not a replacement for Skydive or a production automation system. It has no voice interface, screen overlay, accessibility-tree integration, persistent memory, cloud orchestration, or unattended mode. Model output can be wrong. Visually inspect the page and each action before approving it; a click or typed text may submit a form or trigger a purchase. Never put credentials or sensitive information in the task or browser. Site scripts, third-party subresources, DNS, and browser behavior remain outside the navigation allowlist; the allowlist is not a network sandbox or a prompt-injection guarantee. Generated model summaries are unverified.
+This is an early research prototype, not a replacement for Skydive or a production automation system. It has no voice interface, screen overlay, accessibility-tree integration, persistent memory, cloud orchestration, or unattended mode. Model output can be wrong and repeated invalid actions stop the session. In local evaluation Qwen summarized a page and executed an approved scroll, but a later proposal was invalid. Visually inspect the page and each action before approving it; a click or typed text may submit a form or trigger a purchase. Never put credentials or sensitive information in the task or browser. Site scripts, third-party subresources, DNS, and browser behavior remain outside the navigation allowlist; the allowlist is not a network sandbox or a prompt-injection guarantee. Generated model summaries are unverified.
 
 The model and Ollama runtime are separate third-party software. Model weights are not included. Review their licenses and usage terms. See the [Qwen3.5 model card](https://huggingface.co/Qwen/Qwen3.5-4B), [Ollama API](https://docs.ollama.com/api/chat), and [Playwright Python documentation](https://playwright.dev/python/).
 
