@@ -6,3 +6,4 @@
 .step a.download-link{color:#161b17}
 
 .launcher-feedback{margin-top:12px;padding:12px 14px;border:1px solid #607c64;border-radius:10px;background:#16231b}.launcher-feedback progress{display:block;width:100%;height:8px;accent-color:#edac80}.launcher-feedback p{margin:6px 0;color:#e7eee2}.launcher-feedback a{font-size:14px}.download-link[aria-disabled=true]{opacity:.7;cursor:wait}
+body.workspace-open{background:#212121}body.workspace-open .topbar{display:none}body.workspace-open .workspace-shell{height:100dvh}.workspace-open .workspace-bar{min-height:34px;padding:4px 16px;background:#171717;border-color:#333;color:#c2d7c5}.workspace-open .workspace-bar button{padding:5px 9px;background:#292929;border-color:#444;color:#ddd}.workspace-open .workspace-shell iframe{background:#212121}

@@ -77,8 +77,8 @@ function findCompanion() {
 $('connect').addEventListener('click', findCompanion);
 window.addEventListener('message', event => {
   if (event.origin !== expectedOrigin || event.source !== $('companion').contentWindow || !event.data || event.data.type !== 'agentpilot:ready') return;
-  stopLooking(); $('welcome').hidden = true; $('workspaceShell').hidden = false;
+  stopLooking(); $('welcome').hidden = true; $('workspaceShell').hidden = false; document.body.classList.add('workspace-open');
   $('connectionStatus').textContent = 'Companion found. Enter its private code inside the local frame.';
 });
-$('showSetup').addEventListener('click', () => { stopLooking(); $('welcome').hidden = false; $('workspaceShell').hidden = true; $('connectionStatus').textContent = 'Connection help is open. Select Find companion to reconnect.'; });
+$('showSetup').addEventListener('click', () => { stopLooking(); $('welcome').hidden = false; $('workspaceShell').hidden = true; document.body.classList.remove('workspace-open'); $('connectionStatus').textContent = 'Connection help is open. Select Find companion to reconnect.'; });
 findCompanion();
