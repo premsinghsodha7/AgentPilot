@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .cli import HEIGHT, WIDTH, execute
-from .chat import ChatSession
+from .chat import ChatSession, ChatWorkspace
 from .catalog import search_catalog
 from .controls import resolve_target, visible_controls
 from .downloads import ModelDownload
@@ -387,6 +387,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.website_enabled = website_enabled
         self.session = Session()
         self.chat = ChatSession()
+        self.conversations = ChatWorkspace(self.chat)
         self.download = ModelDownload()
         self.desktop = DesktopSession(enabled=desktop_enabled)
         self.mode_lock = threading.Lock()
@@ -428,6 +429,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, state); return
         if path == "/api/chat" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             self.send(200, self.server.chat.snapshot()); return
+        if path == "/api/conversations" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            self.send(200, {"conversations": self.server.conversations.list()}); return
+        if path == "/api/conversation" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            try:
+                conversation_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+                self.send(200, self.server.conversations.get(conversation_id).snapshot())
+            except ValueError as exc:
+                self.send(400, {"error": str(exc)})
+            return
         if path == "/api/system" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             self.send(200, system_capacity()); return
         if path == "/api/download" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
@@ -468,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Request body must be an object.")
             path = urlsplit(self.path).path
+            result = {"ok": True}
             if path == "/api/start":
                 with self.server.mode_lock:
                     if self.server.desktop.snapshot()['status'] in DESKTOP_ACTIVE:
@@ -498,6 +509,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.chat.send(body.get("model"), body.get("message"))
             elif path == "/api/chat/clear":
                 self.server.chat.clear()
+            elif path == "/api/conversation/create":
+                result["id"] = self.server.conversations.create()
+            elif path == "/api/conversation/send":
+                self.server.conversations.get(body.get("id")).send(body.get("model"), body.get("message"))
+            elif path == "/api/conversation/retry":
+                self.server.conversations.get(body.get("id")).retry(body.get("model"))
+            elif path == "/api/conversation/stop":
+                self.server.conversations.get(body.get("id")).stop_response()
+            elif path == "/api/conversation/rename":
+                self.server.conversations.rename(body.get("id"), body.get("title"))
+            elif path == "/api/conversation/delete":
+                result["id"] = self.server.conversations.delete(body.get("id"))
             elif path == "/api/download/start":
                 self.server.download.start(body.get("model"))
             elif path == "/api/download/cancel":
@@ -505,6 +528,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/revoke":
                 self.server.session.stop()
                 self.server.chat.clear()
+                self.server.conversations.clear_all()
                 self.server.download.cancel()
                 self.server.token = secrets.token_urlsafe(32)
                 print(f"New private local URL: http://127.0.0.1:{self.server.server_port}/#{self.server.token}", flush=True)
@@ -514,7 +538,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.session.resume(body["step"], body["run_id"], body.get("guidance", ""))
             else:
                 self.send(404, {"error": "Not found"}); return
-            self.send(200, {"ok": True})
+            self.send(200, result)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.send(400, {"error": str(exc)})
 
