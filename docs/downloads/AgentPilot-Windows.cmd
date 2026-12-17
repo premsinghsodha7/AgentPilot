@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "AP_RELEASE=b4f3e73e40be40ce07f031f65363138db8a6a806"
+set "AP_RELEASE=59c09dfe4dafa276c92bb2029acf54810d75f004"
 set "AP_ROOT=%LOCALAPPDATA%\AgentPilot"
 if defined AGENTPILOT_HOME set "AP_ROOT=%AGENTPILOT_HOME%"
 set "AP_VENV=%AP_ROOT%\companion-venv"
