@@ -8,6 +8,7 @@ let current = null, previous = '', pickerKey = '', chatCurrent = null, chatPrevi
 let automaticHost = 'example.com';
 let pollGeneration = 0;
 let lastDownloadStatus = '';
+let modelAvailability = 'checking', modelsRunning = false;
 let desktopCurrent = null;
 let composerMode = 'chat', taskEventsKey = '', taskViewKey = '';
 const runningStates = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'stopping'];
@@ -185,7 +186,8 @@ async function pollChat(generation) {
   setTimeout(() => pollChat(generation), 1300);
 }
 async function models() {
-  $('refreshModels').disabled = true;
+  if (modelsRunning) return;
+  modelsRunning = true; $('refreshModels').disabled = true;
   try {
     const system = await api('/api/system');
     const size = bytes => typeof bytes === 'number' ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : 'Unavailable';
@@ -212,11 +214,32 @@ async function models() {
       const size = document.createElement('span'); size.textContent = `${(model.size / 1024 ** 3).toFixed(1)} GiB`;
       chip.append(size); return chip;
     }));
+    modelAvailability = data.models.length ? 'ready' : 'empty';
+    $('modelSetup').hidden = modelAvailability === 'ready';
+    $('getOllama').hidden = true; $('getStartedDownload').hidden = modelAvailability !== 'empty';
+    $('modelSetupMessage').textContent = 'Ollama is running, but no downloaded model was found. Download Qwen 3.5 4B for chat and supervised browser tasks, or choose another in Models & system. Check the model details for current download size and memory needs.';
     $('modelStatus').textContent = `${data.models.length} downloaded model(s) found. Choose an image-capable model for browser tasks.`;
-  } catch (err) { $('modelStatus').textContent = err.message; $('modelList').replaceChildren(); }
-  finally { $('refreshModels').disabled = false; }
+  } catch (err) {
+    modelAvailability = 'offline'; $('modelSetup').hidden = false; $('getOllama').hidden = false; $('getStartedDownload').hidden = true;
+    $('modelSetupMessage').textContent = 'Start Ollama on this computer. AgentPilot will check again automatically.';
+    $('modelStatus').textContent = err.message; $('modelList').replaceChildren();
+    const option = document.createElement('option'); option.value = ''; option.textContent = 'Ollama unavailable'; $('chatModel').replaceChildren(option);
+  } finally { $('refreshModels').disabled = false; modelsRunning = false; }
 }
 $('refreshModels').addEventListener('click', models);
+$('getStartedRefresh').addEventListener('click', models);
+$('getStartedDownload').addEventListener('click', async () => {
+  try { await api('/api/download/start', {model: 'qwen3.5:4b'}); $('getStartedStatus').textContent = 'Starting download…'; }
+  catch (err) { $('getStartedStatus').textContent = err.message; }
+});
+$('getStartedStop').addEventListener('click', async () => {
+  try { await api('/api/download/cancel', {}); } catch (err) { $('getStartedStatus').textContent = err.message; }
+});
+async function pollModels(generation) {
+  if (generation !== pollGeneration) return;
+  await models();
+  setTimeout(() => pollModels(generation), modelAvailability === 'ready' ? 60000 : 15000);
+}
 async function pollDownload(generation) {
   if (generation !== pollGeneration) return;
   try {
@@ -225,6 +248,8 @@ async function pollDownload(generation) {
     $('downloadStart').disabled = busy; $('downloadCancel').disabled = !['starting', 'downloading'].includes(state.status);
     const progress = state.total ? ` · current layer ${Math.min(100, Math.round(state.completed / state.total * 100))}%` : '';
     $('downloadStatus').textContent = `${state.message}${progress}`;
+    $('getStartedStatus').textContent = state.status === 'idle' ? '' : `${state.message}${progress}`;
+    $('getStartedDownload').disabled = busy; $('getStartedStop').hidden = !['starting', 'downloading'].includes(state.status);
     if (state.status === 'finished' && lastDownloadStatus && lastDownloadStatus !== 'finished') models();
     lastDownloadStatus = state.status;
   } catch (err) { $('downloadStatus').textContent = err.message; }
@@ -412,7 +437,7 @@ async function connect() {
     await api('/api/state');
     sessionStorage.setItem('agentpilot-token', token);
     $('pairing').hidden = true; $('workbenchHeader').hidden = false; $('workbenchMain').hidden = false;
-    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); models();
+    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); pollModels(generation);
   } catch (_) {
     sessionStorage.removeItem('agentpilot-token'); token = '';
     showPairing('Enter the current companion code to connect.');

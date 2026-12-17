@@ -501,7 +501,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.download.start(body.get("model"))
             elif path == "/api/download/cancel":
                 self.server.download.cancel()
-                self.server.desktop.stop()
             elif path == "/api/revoke":
                 self.server.session.stop()
                 self.server.chat.clear()
@@ -533,7 +532,7 @@ def main():
     if args.website:
         print("Website pairing enabled. Paste the code after # into the local companion frame. Restart or revoke to end access.", flush=True)
     if not args.no_open:
-        webbrowser.open(url)
+        webbrowser.open("https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html" if args.website else url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
