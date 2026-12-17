@@ -8,7 +8,7 @@ ollama pull qwen3.5:4b
 agentpilot-workbench`,windows:`git clone https://github.com/premsinghsodha7/AgentPilot.git
 cd AgentPilot
 py -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\\.venv\\Scripts\\Activate.ps1
 pip install -e .
 python -m playwright install chromium
 ollama pull qwen3.5:4b
