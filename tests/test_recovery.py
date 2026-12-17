@@ -181,6 +181,52 @@ class RecoveryTests(unittest.TestCase):
             session.decide(True, 1, session.run_id)
             self.wait_for(lambda: session.snapshot()['status'] == 'finished')
 
+    def test_revision_guidance_survives_a_model_failure_and_retry(self):
+        driver, calls = FakeDriver(), []
+        def model(_base, _model, _task, _image, history, **kwargs):
+            calls.append(kwargs['feedback'])
+            if len(calls) == 1: return {'action': 'click', 'x': 10, 'y': 20}
+            if len(calls) == 2: raise RuntimeError('Ollama unavailable')
+            return {'action': 'finish', 'summary': 'Reviewed'}
+        session = Session()
+        modules = {'playwright': SimpleNamespace(), 'playwright.sync_api': SimpleNamespace(sync_playwright=lambda: driver)}
+        with patch.dict('sys.modules', modules), patch('agentpilot.workbench.propose', side_effect=model), patch('agentpilot.workbench.execute') as execute:
+            session.start({'url': 'https://example.com', 'hosts': ['example.com'], 'task': 'Review', 'control_hints': False})
+            self.wait_for(lambda: session.snapshot()['status'] == 'approval')
+            session.decide(False, 1, session.run_id, 'Use the other control')
+            self.wait_for(lambda: session.snapshot()['status'] == 'model_error')
+            session.resume(2, session.run_id)
+            self.wait_for(lambda: session.snapshot()['status'] == 'approval' and session.snapshot()['step'] == 2)
+            self.assertIn('Use the other control', calls[2])
+            self.assertIn('no action was proposed or executed', calls[2])
+            execute.assert_not_called()
+            session.decide(True, 2, session.run_id)
+            self.wait_for(lambda: session.snapshot()['status'] == 'finished')
+
+    def test_revision_guidance_survives_browser_loss_during_inference(self):
+        driver, calls = FakeDriver(), []
+        def model(_base, _model, _task, _image, history, **kwargs):
+            calls.append(kwargs['feedback'])
+            if len(calls) == 1: return {'action': 'click', 'x': 10, 'y': 20}
+            if len(calls) == 2:
+                driver.pages[0].closed = True
+                return {'action': 'click', 'x': 30, 'y': 40}
+            return {'action': 'finish', 'summary': 'Reviewed'}
+        session = Session()
+        modules = {'playwright': SimpleNamespace(), 'playwright.sync_api': SimpleNamespace(sync_playwright=lambda: driver)}
+        with patch.dict('sys.modules', modules), patch('agentpilot.workbench.propose', side_effect=model), patch('agentpilot.workbench.execute') as execute:
+            session.start({'url': 'https://example.com', 'hosts': ['example.com'], 'task': 'Review', 'control_hints': False})
+            self.wait_for(lambda: session.snapshot()['status'] == 'approval')
+            session.decide(False, 1, session.run_id, 'Use the other control')
+            self.wait_for(lambda: session.snapshot()['status'] == 'recovering')
+            session.resume(2, session.run_id)
+            self.wait_for(lambda: session.snapshot()['status'] == 'approval' and session.snapshot()['step'] == 3)
+            self.assertIn('Use the other control', calls[2])
+            self.assertIn('page was reloaded', calls[2])
+            execute.assert_not_called()
+            session.decide(True, 3, session.run_id)
+            self.wait_for(lambda: session.snapshot()['status'] == 'finished')
+
 
 if __name__ == '__main__':
     unittest.main()

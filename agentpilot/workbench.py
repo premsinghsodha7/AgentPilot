@@ -150,6 +150,7 @@ class Session:
                     pending = None
                     attempted = False
                     finished_summary = None
+                    step_feedback = ""
                     try:
                         context = playwright.chromium.launch_persistent_context(profile, headless=False, viewport={"width": WIDTH, "height": HEIGHT}, accept_downloads=False, service_workers="block")
                         def route_request(route):
@@ -168,6 +169,7 @@ class Session:
                             step += 1
                             pending = None
                             attempted = False
+                            step_feedback = ""
                             if page.is_closed():
                                 raise RuntimeError("Browser page closed.")
                             if not allowed_url(page.url, hosts):
@@ -177,6 +179,7 @@ class Session:
                             controls = visible_controls(page) if control_hints else []
                             self.update(status="thinking", message="The local model is inspecting the page.", step=step, screenshot=base64.b64encode(image).decode(), url=last_url, action=None, controls=controls)
                             feedback, next_feedback = next_feedback, ""
+                            step_feedback = feedback
                             reconsidered = False
                             model_failed = False
                             for attempt in range(4):
@@ -205,7 +208,7 @@ class Session:
                             if self.cancelled:
                                 break
                             if model_failed:
-                                next_feedback = "The previous model request failed; no action was proposed or executed. Reassess the current page."
+                                next_feedback = (feedback + " The previous model request failed; no action was proposed or executed. Reassess the current page.").strip()
                                 step -= 1
                                 continue
                             # Pump Playwright events after inference so a closed page cannot yield a stale approval.
@@ -298,7 +301,7 @@ class Session:
                             return
                         if not self.wait_for_resume(step, uncertain):
                             break
-                        next_feedback = "The browser was reopened at the last allowed address. The page was reloaded and unsaved state may be lost. Reassess the current page; never assume the interrupted action completed."
+                        next_feedback = " ".join(part for part in (step_feedback, next_feedback, "The browser was reopened at the last allowed address. The page was reloaded and unsaved state may be lost. Reassess the current page; never assume the interrupted action completed.") if part)
                         continue
                     break
             message = "Session stopped. The temporary browser has closed." if self.cancelled else "Step limit reached. The temporary browser has closed."
