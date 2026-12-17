@@ -44,3 +44,9 @@ The model and Ollama runtime are separate third-party software. Model weights ar
 ## Check
 
 `python -m unittest discover -s tests` runs the offline action and URL policy checks.
+
+### Models and system capacity
+
+The conversation-first workbench lists downloaded Ollama models with their on-disk sizes and reports total physical memory and free space on the home volume where available. Ollama may store models on a different volume. Model file size is not a minimum RAM or GPU-memory requirement: quantization, context, concurrency and offloading affect runtime memory. The workbench links to Ollama's current model library and offers an explicit live search of public Hugging Face repositories. Search terms are sent to Hugging Face; repository storage is not the size of a particular download or a RAM requirement. Review each model's license and compatibility; the workbench does not install models itself.
+
+A starting page's hostname is filled in automatically, and additional exact hosts can be added before starting. Browser navigation remains restricted to that reviewed list; desktop-wide control is not implemented.
