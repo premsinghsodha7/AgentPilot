@@ -1,12 +1,115 @@
-const fragmentToken=location.hash.slice(1); if(fragmentToken)sessionStorage.setItem('agentpilot-token',fragmentToken); const token=fragmentToken||sessionStorage.getItem('agentpilot-token')||''; history.replaceState(null,'',location.pathname); const $=id=>document.getElementById(id); let current=null; let previous='';
-async function api(path,data){const options={headers:{'X-AgentPilot-Token':token}};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(data)}const r=await fetch(path,options);const body=await r.json();if(!r.ok)throw new Error(body.error||'Request failed');return body}
-function render(s){current=s;const active=['starting','thinking','approval','executing','stopping'].includes(s.status);$('status').textContent=s.status.toUpperCase();$('message').textContent=s.message;$('currentUrl').textContent=s.url||'No page open';$('step').textContent=s.step?`STEP ${s.step} OF 12`:'WAITING';$('approve').disabled=s.status!=='approval';$('revise').disabled=s.status!=='approval';$('stop').disabled=!active;$('start').disabled=active;$('action').hidden=!s.action;$('action').textContent=s.action?JSON.stringify(s.action,null,2):'';if(s.screenshot){$('image').src=`data:image/png;base64,${s.screenshot}`;$('image').hidden=false;document.querySelector('.screen-empty').hidden=true}else{$('image').hidden=true;document.querySelector('.screen-empty').hidden=false}const key=JSON.stringify(s.events);if(key!==previous){$('events').replaceChildren(...(s.events.length?s.events:['Activity will appear here as the session runs.']).map(e=>{let li=document.createElement('li');li.textContent=e;return li}));previous=key}}
-async function poll(){try{render(await api('/api/state'));$('error').textContent=''}catch(e){$('error').textContent=`Cannot reach local workbench: ${e.message}`}setTimeout(poll,1300)}
-$('form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/start',{url:$('url').value,hosts:$('hosts').value.split(',').map(x=>x.trim()).filter(Boolean),model:$('model').value,task:$('task').value});await pollOnce()}catch(err){$('error').textContent=err.message}});
-async function pollOnce(){render(await api('/api/state'))}
-async function models(){try{const data=await api('/api/models');$('model-options').replaceChildren(...data.models.map(m=>{const option=document.createElement('option');option.value=m.name;return option}));$('modelStatus').textContent=`${data.models.length} local model(s) found. Choose an image-capable model.`}catch(err){$('modelStatus').textContent=err.message}}
-$('approve').addEventListener('click',async()=>{try{await api('/api/decision',{approved:true,step:current.step,run_id:current.run_id});$('approve').disabled=true}catch(err){$('error').textContent=err.message}});
-$('revise').addEventListener('click',async()=>{try{await api('/api/decision',{approved:false,step:current.step,run_id:current.run_id,guidance:$('guidance').value});$('guidance').value='';$('revise').disabled=true;$('approve').disabled=true}catch(err){$('error').textContent=err.message}});
-$('stop').addEventListener('click',async()=>{try{await api('/api/stop',{});await pollOnce()}catch(err){$('error').textContent=err.message}});
-$('export').addEventListener('click',()=>{const report={status:current?.status||'idle',steps:current?.step||0,events:current?.events||[]};const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='agentpilot-activity.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
-poll();models();
+const fragmentToken = location.hash.slice(1);
+if (fragmentToken) sessionStorage.setItem('agentpilot-token', fragmentToken);
+const token = fragmentToken || sessionStorage.getItem('agentpilot-token') || '';
+history.replaceState(null, '', location.pathname);
+const $ = id => document.getElementById(id);
+let current = null, previous = '', pickerKey = '';
+
+async function api(path, data) {
+  const options = {headers: {'X-AgentPilot-Token': token}};
+  if (data !== undefined) {
+    options.method = 'POST';
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(data);
+  }
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || 'Request failed');
+  return body;
+}
+
+function render(s) {
+  current = s;
+  const active = ['starting', 'thinking', 'approval', 'executing', 'stopping'].includes(s.status);
+  const canTarget = s.status === 'approval' && ['click', 'type'].includes(s.action?.action) && s.controls?.length;
+  const key = canTarget ? `${s.run_id}:${s.step}` : '';
+  if (key !== pickerKey) {
+    const defaultOption = document.createElement('option');
+    defaultOption.value = '';
+    defaultOption.textContent = 'Use model coordinates';
+    const choices = (canTarget ? s.controls : []).map(control => {
+      const option = document.createElement('option');
+      option.value = String(control.id);
+      option.textContent = `${control.id}. ${control.label || control.kind} (${control.kind}, ${control.x}, ${control.y})`;
+      return option;
+    });
+    $('targetSelect').replaceChildren(defaultOption, ...choices);
+    pickerKey = key;
+  }
+  $('targetPicker').hidden = !canTarget;
+  const selected = canTarget ? s.controls.find(c => String(c.id) === $('targetSelect').value) : null;
+  const preview = selected ? {...s.action, x: selected.x, y: selected.y, selected_control: selected.label || selected.kind} : s.action;
+  $('status').textContent = s.status.toUpperCase();
+  $('message').textContent = s.message;
+  $('currentUrl').textContent = s.url || 'No page open';
+  $('step').textContent = s.step ? `STEP ${s.step} OF ${s.max_steps}` : 'WAITING';
+  $('approve').disabled = s.status !== 'approval';
+  $('approve').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve this action';
+  $('revise').disabled = s.status !== 'approval';
+  $('stop').disabled = !active;
+  $('start').disabled = active;
+  $('action').hidden = !preview;
+  $('action').textContent = preview ? JSON.stringify(preview, null, 2) : '';
+  if (s.screenshot) $('image').src = `data:image/png;base64,${s.screenshot}`;
+  $('screen-frame').hidden = !s.screenshot;
+  document.querySelector('.screen-empty').hidden = !!s.screenshot;
+  const target = s.status === 'approval' && preview && ['click', 'type', 'scroll'].includes(preview.action);
+  $('target').hidden = !target;
+  if (target) {
+    $('target').style.left = `${preview.x / 1280 * 100}%`;
+    $('target').style.top = `${preview.y / 800 * 100}%`;
+  }
+  const eventsKey = JSON.stringify(s.events);
+  if (eventsKey !== previous) {
+    $('events').replaceChildren(...(s.events.length ? s.events : ['Activity will appear here as the session runs.']).map(event => {
+      const li = document.createElement('li'); li.textContent = event; return li;
+    }));
+    previous = eventsKey;
+  }
+}
+async function pollOnce() { render(await api('/api/state')); }
+async function poll() {
+  try { await pollOnce(); $('error').textContent = ''; }
+  catch (e) { $('error').textContent = `Cannot reach local workbench: ${e.message}`; }
+  setTimeout(poll, 1300);
+}
+async function models() {
+  try {
+    const data = await api('/api/models');
+    $('model-options').replaceChildren(...data.models.map(model => {
+      const option = document.createElement('option'); option.value = model.name; return option;
+    }));
+    $('modelStatus').textContent = `${data.models.length} local model(s) found. Choose an image-capable model.`;
+  } catch (err) { $('modelStatus').textContent = err.message; }
+}
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    await api('/api/start', {url: $('url').value, hosts: $('hosts').value.split(',').map(x => x.trim()).filter(Boolean), model: $('model').value, task: $('task').value, max_steps: Number($('maxSteps').value), control_hints: $('controlHints').checked});
+    await pollOnce();
+  } catch (err) { $('error').textContent = err.message; }
+});
+$('targetSelect').addEventListener('change', () => render(current));
+$('approve').addEventListener('click', async () => {
+  try {
+    const selected = $('targetPicker').hidden ? '' : $('targetSelect').value;
+    await api('/api/decision', {approved: true, step: current.step, run_id: current.run_id, target_id: selected ? Number(selected) : null});
+    $('approve').disabled = true; $('revise').disabled = true;
+  } catch (err) { $('error').textContent = err.message; }
+});
+$('revise').addEventListener('click', async () => {
+  try {
+    await api('/api/decision', {approved: false, step: current.step, run_id: current.run_id, guidance: $('guidance').value});
+    $('guidance').value = ''; $('revise').disabled = true; $('approve').disabled = true;
+  } catch (err) { $('error').textContent = err.message; }
+});
+$('stop').addEventListener('click', async () => {
+  try { await api('/api/stop', {}); await pollOnce(); } catch (err) { $('error').textContent = err.message; }
+});
+$('export').addEventListener('click', () => {
+  const report = {status: current?.status || 'idle', steps: current?.step || 0, events: current?.events || []};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: 'application/json'}));
+  const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-activity.json'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+poll(); models();
