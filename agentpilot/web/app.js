@@ -20,14 +20,14 @@ async function api(path, data) {
 
 function render(s) {
   current = s;
-  const active = ['starting', 'thinking', 'approval', 'executing', 'stopping'].includes(s.status);
+  const active = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'finishing', 'stopping'].includes(s.status);
   const canTarget = s.status === 'approval' && ['click', 'type'].includes(s.action?.action) && s.controls?.length;
   const key = canTarget ? `${s.run_id}:${s.step}` : '';
   if (key !== pickerKey) {
     const defaultOption = document.createElement('option');
     defaultOption.value = '';
     defaultOption.textContent = 'Use model coordinates';
-    const choices = (canTarget ? s.controls : []).map(control => {
+    const choices = (canTarget ? s.controls : []).filter(control => s.action.action !== 'type' || ['input', 'text', 'email', 'search', 'url', 'tel', 'number', 'textarea'].includes(control.kind)).map(control => {
       const option = document.createElement('option');
       option.value = String(control.id);
       option.textContent = `${control.id}. ${control.label || control.kind} (${control.kind}, ${control.x}, ${control.y})`;
@@ -46,7 +46,10 @@ function render(s) {
   $('approve').disabled = s.status !== 'approval';
   $('approve').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve this action';
   $('revise').disabled = s.status !== 'approval';
-  $('stop').disabled = !active;
+  $('stop').disabled = !active || ['finishing', 'stopping'].includes(s.status);
+  $('resume').hidden = !['recovering', 'model_error'].includes(s.status);
+  $('resume').disabled = !['recovering', 'model_error'].includes(s.status);
+  $('resume').textContent = s.status === 'model_error' ? 'Retry local model' : 'Reopen last page';
   $('start').disabled = active;
   $('action').hidden = !preview;
   $('action').textContent = preview ? JSON.stringify(preview, null, 2) : '';
@@ -105,6 +108,10 @@ $('revise').addEventListener('click', async () => {
 });
 $('stop').addEventListener('click', async () => {
   try { await api('/api/stop', {}); await pollOnce(); } catch (err) { $('error').textContent = err.message; }
+});
+$('resume').addEventListener('click', async () => {
+  try { await api('/api/resume', {step: current.step, run_id: current.run_id}); await pollOnce(); }
+  catch (err) { $('error').textContent = err.message; }
 });
 $('export').addEventListener('click', () => {
   const report = {status: current?.status || 'idle', steps: current?.step || 0, events: current?.events || []};

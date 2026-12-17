@@ -12,6 +12,12 @@ class ControlTargetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve_target(proposal, controls)
 
+    def test_type_requires_text_entry_control(self):
+        controls = [{"id": 1, "kind": "a", "x": 10, "y": 20}, {"id": 2, "kind": "number", "x": 30, "y": 40}]
+        with self.assertRaises(ValueError):
+            resolve_target({"action": "type", "target": 1, "text": "42"}, controls)
+        self.assertEqual(resolve_target({"action": "type", "target": 2, "text": "42"}, controls)["x"], 30)
+
 
 if __name__ == "__main__":
     unittest.main()

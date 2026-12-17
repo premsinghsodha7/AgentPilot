@@ -39,6 +39,7 @@ class Session:
         self.lock = threading.Condition()
         self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
         self.answer = None
+        self.resume_requested = False
         self.cancelled = False
         self.run_id = 0
 
@@ -74,9 +75,9 @@ class Session:
         if type(control_hints) is not bool:
             raise ValueError("Control hints setting must be true or false.")
         with self.lock:
-            if self.state["status"] in {"starting", "thinking", "approval", "executing", "stopping"}:
+            if self.state["status"] in {"starting", "thinking", "approval", "executing", "recovering", "model_error", "resuming", "finishing", "stopping"}:
                 raise ValueError("A session is already active.")
-            self.cancelled, self.answer = False, None
+            self.cancelled, self.answer, self.resume_requested = False, None, False
             self.run_id += 1
             self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
         threading.Thread(target=self.run, args=(url, task, hosts, model, max_steps, control_hints), daemon=True).start()
@@ -98,96 +99,212 @@ class Session:
     def stop(self):
         with self.lock:
             self.cancelled = True
-            if self.state["status"] in {"starting", "thinking", "approval", "executing"}:
+            if self.state["status"] in {"starting", "thinking", "approval", "executing", "recovering", "model_error", "resuming"}:
                 self.state["status"] = "stopping"
                 self.state["message"] = "Stopping after the current operation."
             self.lock.notify_all()
+
+    def resume(self, step, run_id):
+        with self.lock:
+            if self.state["status"] not in {"recovering", "model_error"} or self.state["step"] != step or self.run_id != run_id or self.resume_requested:
+                raise ValueError("This recovery request is no longer pending.")
+            model_retry = self.state["status"] == "model_error"
+            self.resume_requested = True
+            self.state.update(status="resuming", message="Retrying the local model." if model_retry else "Reopening the last allowed page; no action will be replayed.")
+            self.lock.notify_all()
+
+    def wait_for_resume(self, step, uncertain):
+        with self.lock:
+            self.answer = None
+            self.resume_requested = False
+            detail = " The outcome of the last approved action is unknown; verify it before retrying." if uncertain else " No pending action was executed."
+            self.state.update(status="recovering", step=step, message="Browser connection lost." + detail + " You can reopen the last allowed page or stop. Unsaved page state may be lost.", action=None, screenshot=None, controls=[])
+            while not self.resume_requested and not self.cancelled:
+                self.lock.wait()
+            return not self.cancelled
+
+    def wait_for_model_retry(self, page, step, error):
+        with self.lock:
+            self.resume_requested = False
+            self.state.update(status="model_error", step=step, message=f"Local model request failed: {str(error)[:300]}. The browser is still open; retry or stop.", action=None)
+        while True:
+            with self.lock:
+                if self.resume_requested or self.cancelled:
+                    return not self.cancelled
+                self.lock.wait(timeout=0.5)
+            page.wait_for_timeout(1)
 
     def run(self, url, task, hosts, model, max_steps, control_hints):
         try:
             from playwright.sync_api import sync_playwright
             history = []
             next_feedback = ""
+            last_url = url
+            step = 0
+            opened = False
             with tempfile.TemporaryDirectory(prefix="agentpilot-") as profile, sync_playwright() as playwright:
-                context = playwright.chromium.launch_persistent_context(profile, headless=False, viewport={"width": WIDTH, "height": HEIGHT}, accept_downloads=False, service_workers="block")
-                try:
-                    def route_request(route):
-                        request = route.request
-                        if request.is_navigation_request() and not allowed_url(request.url, hosts):
-                            route.abort()
-                        else:
-                            route.continue_()
-                    context.route("**/*", route_request)
-                    page = context.pages[0] if context.pages else context.new_page()
-                    context.on("page", lambda new_page: new_page.close())
-                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                    self.event("Opened a separate temporary browser profile.")
-                    for step in range(1, max_steps + 1):
-                        if self.cancelled:
-                            break
-                        if page.is_closed() or not allowed_url(page.url, hosts):
-                            raise RuntimeError("Browser closed or navigated outside the allowlist.")
-                        image = page.screenshot(type="png", animations="disabled")
-                        controls = visible_controls(page) if control_hints else []
-                        self.update(status="thinking", message="The local model is inspecting the page.", step=step, screenshot=base64.b64encode(image).decode(), url=page.url, action=None, controls=controls)
-                        feedback = next_feedback
-                        next_feedback = ""
-                        for attempt in range(3):
-                            try:
-                                raw = propose("http://127.0.0.1:11434", model, task, image, history, feedback=feedback, controls=controls)
-                                proposal = validate_action(resolve_target(raw, controls), hosts, WIDTH, HEIGHT)
-                                break
-                            except ValueError as exc:
-                                if attempt == 2:
-                                    raise
-                                feedback += f" The previous proposal was rejected: {exc}. Return a corrected action."
-                                self.event("Invalid proposal rejected; asking the model to correct it.")
-                        if self.cancelled:
-                            break
-                        with self.lock:
-                            self.answer = None
-                            message = "Review the model's completion claim against the page. Accept it or request more work." if proposal["action"] == "finish" else "Review the exact action and approve or request a revision."
-                            if repeats_last_execution(proposal, history):
-                                message = "This repeats the last executed action. Check whether repeating it is intended before approving."
-                            self.state.update(status="approval", message=message, action=proposal)
-                            while self.answer is None and not self.cancelled:
-                                self.lock.wait()
+                while not self.cancelled and step < max_steps:
+                    context = page = None
+                    interrupted = False
+                    uncertain = False
+                    pending = None
+                    attempted = False
+                    finished_summary = None
+                    try:
+                        context = playwright.chromium.launch_persistent_context(profile, headless=False, viewport={"width": WIDTH, "height": HEIGHT}, accept_downloads=False, service_workers="block")
+                        def route_request(route):
+                            request = route.request
+                            if request.is_navigation_request() and not allowed_url(request.url, hosts):
+                                route.abort()
+                            else:
+                                route.continue_()
+                        context.route("**/*", route_request)
+                        page = context.pages[0] if context.pages else context.new_page()
+                        context.on("page", lambda new_page: new_page.close())
+                        page.goto(last_url, wait_until="domcontentloaded", timeout=30000)
+                        self.event("Reopened the last allowed page; verify its state." if opened else "Opened a separate temporary browser profile.")
+                        opened = True
+                        while not self.cancelled and step < max_steps:
+                            step += 1
+                            pending = None
+                            attempted = False
+                            if page.is_closed():
+                                raise RuntimeError("Browser page closed.")
+                            if not allowed_url(page.url, hosts):
+                                raise RuntimeError("Browser navigated outside the allowlist.")
+                            last_url = page.url
+                            image = page.screenshot(type="png", animations="disabled")
+                            controls = visible_controls(page) if control_hints else []
+                            self.update(status="thinking", message="The local model is inspecting the page.", step=step, screenshot=base64.b64encode(image).decode(), url=last_url, action=None, controls=controls)
+                            feedback, next_feedback = next_feedback, ""
+                            reconsidered = False
+                            model_failed = False
+                            for attempt in range(4):
+                                try:
+                                    raw = propose("http://127.0.0.1:11434", model, task, image, history, feedback=feedback, controls=controls)
+                                    proposal = validate_action(resolve_target(raw, controls), hosts, WIDTH, HEIGHT)
+                                    if repeats_last_execution(proposal, history) and not reconsidered and attempt < 3:
+                                        reconsidered = True
+                                        feedback += " The proposed action repeats the last executed action. Check the current state and history; choose a different next step unless the task intentionally requires repetition."
+                                        self.event("Asked the model to reconsider a repeated action.")
+                                        continue
+                                    break
+                                except ValueError as exc:
+                                    if attempt == 3:
+                                        self.event("Repeated invalid proposals; awaiting model retry or stop.")
+                                        model_failed = True
+                                        self.wait_for_model_retry(page, step, exc)
+                                        break
+                                    feedback += f" The previous proposal was rejected: {exc}. Return a corrected action."
+                                    self.event("Invalid proposal rejected; asking the model to correct it.")
+                                except RuntimeError as exc:
+                                    self.event("Local model request failed; awaiting retry or stop.")
+                                    model_failed = True
+                                    self.wait_for_model_retry(page, step, exc)
+                                    break
                             if self.cancelled:
                                 break
-                            approved, guidance, chosen_action = self.answer
-                            if not approved:
-                                history.append({"action": proposal, "outcome": "not executed; user requested a different proposal"})
-                                if not guidance:
-                                    guidance = "Reconsider the previous action and propose a different next step."
-                                next_feedback = f"The user declined the previous proposal and says: {guidance}"
-                                self.state.update(status="thinking", message="Requesting a revised proposal.", action=None)
-                                self.event(f"Step {step}: proposal declined; requesting a revision.")
+                            if model_failed:
+                                next_feedback = "The previous model request failed; no action was proposed or executed. Reassess the current page."
+                                step -= 1
                                 continue
-                            proposal = chosen_action
-                            self.state.update(status="executing", message="Executing the approved action.", action=None)
-                        if page.url != url and not allowed_url(page.url, hosts):
-                            raise RuntimeError("Page navigated outside the allowlist while waiting for approval.")
-                        if page.screenshot(type="png", animations="disabled") != image:
-                            self.event("The page changed while waiting for approval; action cancelled and a fresh proposal requested.")
-                            history.append({"action": proposal, "outcome": "not executed; page changed while awaiting approval"})
-                            next_feedback = "The last action was cancelled because the page changed. It was not executed. Reassess the current page and any unfinished work before moving on."
-                            continue
-                        if proposal["action"] == "finish":
-                            self.update(status="finished", message=proposal["summary"], action=None)
-                            self.event("Completion accepted by the user; model summary is unverified.")
+                            # Pump Playwright events after inference so a closed page cannot yield a stale approval.
+                            page.wait_for_timeout(1)
+                            if page.is_closed():
+                                raise RuntimeError("Browser page closed.")
+                            pending = proposal
+                            with self.lock:
+                                self.answer = None
+                                message = "Review the model's completion claim against the page. Accept it or request more work." if proposal["action"] == "finish" else "Review the exact action and approve or request a revision."
+                                if repeats_last_execution(proposal, history):
+                                    message = "This repeats the last executed action. Check whether repeating it is intended before approving."
+                                self.state.update(status="approval", message=message, action=proposal)
+                            while True:
+                                with self.lock:
+                                    if self.cancelled or self.answer is not None:
+                                        break
+                                    self.lock.wait(timeout=0.5)
+                                # The synchronous Playwright API dispatches closure events only while it is pumped.
+                                page.wait_for_timeout(1)
+                                if page.is_closed():
+                                    raise RuntimeError("Browser page closed.")
+                            with self.lock:
+                                if self.cancelled:
+                                    break
+                                approved, guidance, chosen_action = self.answer
+                                if not approved:
+                                    history.append({"action": proposal, "outcome": "not executed; user requested a different proposal"})
+                                    if not guidance:
+                                        guidance = "Reconsider the previous action and propose a different next step."
+                                    next_feedback = f"The user declined the previous proposal and says: {guidance}"
+                                    self.state.update(status="thinking", message="Requesting a revised proposal.", action=None)
+                                    self.event(f"Step {step}: proposal declined; requesting a revision.")
+                                    pending = None
+                                    continue
+                                proposal = chosen_action
+                                pending = proposal
+                                self.state.update(status="executing", message="Executing the approved action.", action=None)
+                            if not allowed_url(page.url, hosts):
+                                raise RuntimeError("Page navigated outside the allowlist while waiting for approval.")
+                            if page.screenshot(type="png", animations="disabled") != image:
+                                self.event("The page changed while waiting for approval; action cancelled and a fresh proposal requested.")
+                                history.append({"action": proposal, "outcome": "not executed; page changed while awaiting approval"})
+                                next_feedback = "The last action was cancelled because the page changed. It was not executed. Reassess the current page and any unfinished work before moving on."
+                                pending = None
+                                continue
+                            if proposal["action"] == "finish":
+                                finished_summary = proposal["summary"]
+                                self.update(status="finishing", message="Closing the temporary browser.", action=None)
+                                pending = None
+                                break
+                            attempted = True
+                            execute(page, proposal)
+                            if allowed_url(page.url, hosts):
+                                last_url = page.url
+                            page.wait_for_timeout(600)
+                            after = page.screenshot(type="png", animations="disabled")
+                            history.append({"action": proposal, "outcome": "executed", "visual_change": after != image})
+                            self.event(f"Step {step}: approved {proposal['action']} executed.")
+                            pending = None
+                            attempted = False
+                    except Exception as exc:
+                        closed_message = "target page, context or browser has been closed" in str(exc).lower() or "browser page closed" in str(exc).lower()
+                        try:
+                            closed = page is not None and page.is_closed()
+                        except Exception:
+                            closed = False
+                        if not (closed or closed_message):
+                            raise
+                        interrupted = True
+                        uncertain = attempted
+                        if pending is not None:
+                            outcome = "unknown; browser closed during execution; verify before retrying" if uncertain else "not executed; browser closed before execution"
+                            history.append({"action": pending, "outcome": outcome})
+                        self.event("Browser connection lost during an action; outcome unknown." if uncertain else "Browser connection lost; no pending action was executed.")
+                    finally:
+                        if context is not None:
+                            try:
+                                context.close()
+                            except Exception:
+                                if not interrupted:
+                                    raise
+                    if finished_summary is not None:
+                        self.update(status="finished", message=finished_summary, action=None)
+                        self.event("Completion accepted by the user; model summary is unverified.")
+                        return
+                    if interrupted:
+                        if step >= max_steps:
+                            self.update(status="stopped", message="Browser connection lost and the proposal limit was reached. Start a new session after checking the page.", action=None, screenshot=None, controls=[])
                             return
-                        execute(page, proposal)
-                        page.wait_for_timeout(600)
-                        after = page.screenshot(type="png", animations="disabled")
-                        history.append({"action": proposal, "outcome": "executed", "visual_change": after != image})
-                        self.event(f"Step {step}: approved {proposal['action']} executed.")
-                    message = "Session stopped. The temporary browser has closed." if self.cancelled else "Step limit reached. The temporary browser has closed."
-                    self.update(status="stopped", message=message, action=None, screenshot=None)
-                finally:
-                    context.close()
+                        if not self.wait_for_resume(step, uncertain):
+                            break
+                        next_feedback = "The browser was reopened at the last allowed address. The page was reloaded and unsaved state may be lost. Reassess the current page; never assume the interrupted action completed."
+                        continue
+                    break
+            message = "Session stopped. The temporary browser has closed." if self.cancelled else "Step limit reached. The temporary browser has closed."
+            self.update(status="stopped", message=message, action=None, screenshot=None, controls=[])
         except Exception as exc:
-            self.update(status="error", message=f"Session stopped: {exc}", action=None, screenshot=None)
-
+            self.update(status="error", message=f"Session stopped: {exc}", action=None, screenshot=None, controls=[])
 
 class WorkbenchServer(ThreadingHTTPServer):
     def __init__(self, address, handler):
@@ -257,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.session.decide(body["approved"], body["step"], body["run_id"], body.get("guidance", ""), body.get("target_id"))
             elif path == "/api/stop":
                 self.server.session.stop()
+            elif path == "/api/resume":
+                if type(body.get("step")) is not int or type(body.get("run_id")) is not int:
+                    raise ValueError("Invalid recovery request.")
+                self.server.session.resume(body["step"], body["run_id"])
             else:
                 self.send(404, {"error": "Not found"}); return
             self.send(200, {"ok": True})
