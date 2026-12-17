@@ -1,7 +1,8 @@
 const fragmentToken = location.hash.slice(1);
-if (fragmentToken) sessionStorage.setItem('agentpilot-token', fragmentToken);
-const token = fragmentToken || sessionStorage.getItem('agentpilot-token') || '';
-history.replaceState(null, '', location.pathname);
+const isTokenFragment = /^[A-Za-z0-9_-]{43}$/.test(fragmentToken);
+if (isTokenFragment) sessionStorage.setItem('agentpilot-token', fragmentToken);
+const token = isTokenFragment ? fragmentToken : (sessionStorage.getItem('agentpilot-token') || '');
+if (isTokenFragment) history.replaceState(null, '', location.pathname + location.search);
 const $ = id => document.getElementById(id);
 let current = null, previous = '', pickerKey = '', chatCurrent = null, chatPrevious = '';
 let automaticHost = 'example.com';
