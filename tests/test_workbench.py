@@ -3,10 +3,17 @@ import threading
 import time
 from unittest.mock import patch
 
-from agentpilot.workbench import Session
+from agentpilot.workbench import Session, repeats_last_execution
 
 
 class SessionTests(unittest.TestCase):
+    def test_repeated_executed_action_is_flagged_even_after_a_decline(self):
+        click = {"action": "click", "x": 10, "y": 20}
+        history = [{"action": click, "outcome": "executed"}, {"action": {"action": "navigate"}, "outcome": "not executed"}]
+        self.assertTrue(repeats_last_execution(click, history))
+        self.assertFalse(repeats_last_execution({**click, "y": 21}, history))
+        self.assertFalse(repeats_last_execution({"action": "scroll", "x": 10, "y": 20}, history))
+
     def test_start_rejects_bad_host_and_empty_task(self):
         session = Session()
         for body in [

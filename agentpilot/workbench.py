@@ -24,6 +24,16 @@ WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
 
 
+def repeats_last_execution(proposal, history):
+    """Flag a repeated discrete action for human review, without forbidding it."""
+    last = next((entry["action"] for entry in reversed(history) if entry.get("outcome") == "executed"), None)
+    kind = proposal.get("action")
+    if not last or kind not in {"click", "type", "press"} or last.get("action") != kind:
+        return False
+    fields = {"click": ("x", "y"), "type": ("x", "y", "text"), "press": ("key",)}[kind]
+    return all(proposal.get(field) == last.get(field) for field in fields)
+
+
 class Session:
     def __init__(self):
         self.lock = threading.Condition()
@@ -137,6 +147,8 @@ class Session:
                         with self.lock:
                             self.answer = None
                             message = "Review the model's completion claim against the page. Accept it or request more work." if proposal["action"] == "finish" else "Review the exact action and approve or request a revision."
+                            if repeats_last_execution(proposal, history):
+                                message = "This repeats the last executed action. Check whether repeating it is intended before approving."
                             self.state.update(status="approval", message=message, action=proposal)
                             while self.answer is None and not self.cancelled:
                                 self.lock.wait()

@@ -9,7 +9,7 @@ An experimental browser agent that connects a local vision model to a dedicated 
 - Screen → vision model → validated action → human approval → browser → next screen loop, with prior action details and outcomes provided to the local model.
 - Exact HTTPS hostname allowlist for browser navigations, including redirects and frame navigations; new tabs are closed.
 - An isolated temporary browser profile, blocked downloads and service workers, a bounded step count, and an explicit action/key allowlist.
-- Local Ollama inference; no API key required. The workbench lists installed models, optionally supplies visible control hints to help target small elements, highlights the proposed target, lets you override it with a listed visible control, set a proposal limit, request revisions, review completion claims, and export a metadata-only session summary. Terminal audit entries exclude screenshots, prompts, typed text, and URLs.
+- Local Ollama inference; no API key required. The workbench lists installed models, optionally supplies visible control hints to help target small elements, highlights the proposed target, lets you override it with a listed visible control, set a proposal limit, request revisions, flag repeated actions, review completion claims, and export a metadata-only session summary. Terminal audit entries exclude screenshots, prompts, typed text, and URLs.
 
 ## Run
 
