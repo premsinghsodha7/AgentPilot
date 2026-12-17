@@ -104,7 +104,16 @@ class Session:
                             raise RuntimeError("Browser closed or navigated outside the allowlist.")
                         image = page.screenshot(type="png", animations="disabled")
                         self.update(status="thinking", message="The local model is inspecting the page.", step=step, screenshot=base64.b64encode(image).decode(), url=page.url, action=None)
-                        proposal = validate_action(propose("http://127.0.0.1:11434", model, task, image, history), hosts, WIDTH, HEIGHT)
+                        feedback = ""
+                        for attempt in range(3):
+                            try:
+                                proposal = validate_action(propose("http://127.0.0.1:11434", model, task, image, history, feedback=feedback), hosts, WIDTH, HEIGHT)
+                                break
+                            except ValueError as exc:
+                                if attempt == 2:
+                                    raise
+                                feedback = f"The previous proposal was rejected: {exc}. Return a corrected action."
+                                self.event("Invalid proposal rejected; asking the model to correct it.")
                         if self.cancelled:
                             break
                         if proposal["action"] == "finish":
@@ -119,6 +128,11 @@ class Session:
                             if self.cancelled or not self.answer:
                                 break
                             self.state.update(status="executing", message="Executing the approved action.", action=None)
+                        if page.url != url and not allowed_url(page.url, hosts):
+                            raise RuntimeError("Page navigated outside the allowlist while waiting for approval.")
+                        if page.screenshot(type="png", animations="disabled") != image:
+                            self.event("The page changed while waiting for approval; action cancelled and a fresh proposal requested.")
+                            continue
                         execute(page, proposal)
                         page.wait_for_timeout(600)
                         history.append({"action": proposal["action"], "outcome": "executed"})

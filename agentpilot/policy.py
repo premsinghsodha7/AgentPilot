@@ -33,6 +33,9 @@ def validate_action(action: object, hosts: set[str], width: int, height: int) ->
     clean = {"action": kind, "reason": reason}
     if kind in {"click", "type", "scroll"}:
         x, y = action.get("x"), action.get("y")
+        # A wheel action can safely use the center when a model omits its position.
+        if kind == "scroll" and x is None and y is None:
+            x, y = width // 2, height // 2
         if type(x) is not int or type(y) is not int or not (0 <= x < width and 0 <= y < height):
             raise ValueError("Coordinates must be integers inside the viewport")
         clean.update(x=x, y=y)
