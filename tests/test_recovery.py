@@ -72,6 +72,8 @@ class RecoveryTests(unittest.TestCase):
         with patch.dict('sys.modules', modules), patch('agentpilot.workbench.propose', side_effect=model), patch('agentpilot.workbench.execute') as execute:
             session.start({'url': 'https://example.com', 'hosts': ['example.com'], 'task': 'First', 'control_hints': False})
             self.wait_for(lambda: session.snapshot()['status'] == 'approval')
+            self.assertEqual(session.snapshot()['task'], 'First')
+            self.assertEqual(session.snapshot()['model'], 'qwen3.5:4b')
             session.decide(True, 1, session.run_id)
             self.wait_for(lambda: session.snapshot()['status'] == 'finished')
             self.assertFalse(driver.contexts[0].closed)
@@ -79,6 +81,7 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError): session.followup('Next', 0)
             session.followup('Next', session.run_id)
             self.wait_for(lambda: session.snapshot()['status'] == 'approval' and session.run_id == 2)
+            self.assertEqual(session.snapshot()['task'], 'Next')
             self.assertEqual(session.snapshot()['step'], 1)
             session.decide(True, 1, session.run_id)
             self.wait_for(lambda: session.snapshot()['status'] == 'approval' and session.snapshot()['step'] == 2)

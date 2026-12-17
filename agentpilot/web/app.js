@@ -9,6 +9,38 @@ let automaticHost = 'example.com';
 let pollGeneration = 0;
 let lastDownloadStatus = '';
 let desktopCurrent = null;
+let composerMode = 'chat', taskEventsKey = '', taskViewKey = '';
+const runningStates = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'stopping'];
+
+function updateComposer() {
+  const followup = ['finished', 'limit_reached'].includes(current?.status);
+  const isTask = composerMode === 'task';
+  const sessionActive = followup || runningStates.includes(current?.status);
+  $('modeChat').classList.toggle('selected', !isTask); $('modeTask').classList.toggle('selected', isTask);
+  $('modeChat').setAttribute('aria-pressed', String(!isTask)); $('modeTask').setAttribute('aria-pressed', String(isTask));
+  $('taskStartFields').hidden = !isTask; $('quickUrl').required = isTask && !followup;
+  $('quickUrl').disabled = isTask && sessionActive;
+  $('chatModel').disabled = isTask && sessionActive;
+  if (isTask && sessionActive && current?.model && Array.from($('chatModel').options).some(option => option.value === current.model)) $('chatModel').value = current.model;
+  $('quickScope').textContent = sessionActive ? `This session uses the same browser, allowed sites, and model (${current?.model || 'selected at start'}).` : 'The starting website is allowed for this session. Add other domains in advanced controls.';
+  $('chatInput').placeholder = isTask ? 'Describe what you want the agent to do…' : 'Ask anything…';
+  $('chatSend').textContent = isTask ? (followup ? 'Continue task' : 'Start task') : 'Send message';
+  $('chatSend').disabled = isTask ? runningStates.includes(current?.status) : ['thinking', 'discarding'].includes(chatCurrent?.status);
+}
+
+function actionSummary(action) {
+  if (!action) return '';
+  const point = Number.isInteger(action.x) ? ` at (${action.x}, ${action.y})` : '';
+  switch (action.action) {
+    case 'click': return `Click${point}. ${action.reason || ''}`;
+    case 'type': return `Click${point} and type: ${action.text}. ${action.reason || ''}`;
+    case 'press': return `${point ? `Focus${point}, then press` : 'Press'} ${action.key}. ${action.reason || ''}`;
+    case 'scroll': return `Scroll ${action.delta > 0 ? 'down' : 'up'}${point}. ${action.reason || ''}`;
+    case 'navigate': return `Navigate to ${action.url}. ${action.reason || ''}`;
+    case 'finish': return [action.summary || 'The agent says the task is complete.', action.reason].filter(Boolean).join('\n\n');
+    default: return action.reason || 'Review the exact action details.';
+  }
+}
 
 async function api(path, data) {
   const options = {headers: {'X-AgentPilot-Token': token}};
@@ -39,11 +71,13 @@ function render(s) {
       return option;
     });
     $('targetSelect').replaceChildren(defaultOption, ...choices);
+    $('taskTargetSelect').replaceChildren(...Array.from($('targetSelect').options, option => option.cloneNode(true)));
     pickerKey = key;
   }
   $('targetPicker').hidden = !canTarget;
   const selected = canTarget ? s.controls.find(c => String(c.id) === $('targetSelect').value) : null;
   const preview = selected ? {...s.action, x: selected.x, y: selected.y, selected_control: selected.label || selected.kind} : s.action;
+  $('taskTargetSelect').value = $('targetSelect').value;
   $('status').textContent = s.status.replaceAll('_', ' ').toUpperCase();
   $('message').textContent = s.message;
   $('currentUrl').textContent = s.url || 'No page open';
@@ -76,6 +110,38 @@ function render(s) {
     }));
     previous = eventsKey;
   }
+  $('taskThread').hidden = !s.task;
+  $('chatMessages').classList.toggle('has-task', !!s.task);
+  if (s.task) {
+    $('taskRequest').textContent = s.task;
+    $('taskState').textContent = s.status.replaceAll('_', ' ').toUpperCase();
+    $('taskStep').textContent = `${s.model || 'Local model'} · ${s.step ? `step ${s.step} of ${s.max_steps}` : 'browser task'}`;
+    $('taskMessage').textContent = s.message;
+    if (eventsKey !== taskEventsKey) {
+      $('taskEvents').replaceChildren(...s.events.map(event => { const li = document.createElement('li'); li.textContent = event; return li; }));
+      taskEventsKey = eventsKey;
+    }
+    $('taskView').hidden = !s.screenshot;
+    if (s.screenshot) $('taskImage').src = `data:image/png;base64,${s.screenshot}`;
+    $('taskUrlDisplay').textContent = s.url || '';
+    $('taskMarker').hidden = !target;
+    if (target) { $('taskMarker').style.left = `${preview.x / 1280 * 100}%`; $('taskMarker').style.top = `${preview.y / 800 * 100}%`; }
+    const viewKey = `${s.run_id}:${s.step}`;
+    if (s.status === 'approval' && s.screenshot && viewKey !== taskViewKey) { $('taskView').open = true; taskViewKey = viewKey; }
+    $('taskDecision').hidden = s.status !== 'approval';
+    $('taskActionTitle').textContent = s.action?.action === 'finish' ? 'Review the result' : 'Review the next action';
+    $('taskActionSummary').textContent = actionSummary(preview);
+    $('taskActionRaw').textContent = preview ? JSON.stringify(preview, null, 2) : '';
+    $('taskTargetWrap').hidden = !canTarget;
+    $('taskApprove').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve action';
+    $('taskApprove').disabled = s.status !== 'approval'; $('taskRevise').disabled = s.status !== 'approval';
+    $('taskResume').hidden = !['recovering', 'model_error'].includes(s.status);
+    $('taskRetryWrap').hidden = s.status !== 'model_error';
+    $('taskResume').textContent = s.status === 'model_error' ? 'Retry local model' : 'Reopen last page';
+    $('taskStop').disabled = !active || s.status === 'stopping';
+    $('taskStop').textContent = ['finished', 'limit_reached'].includes(s.status) ? 'Close browser session' : 'Stop task';
+  }
+  updateComposer();
 }
 async function pollOnce() { render(await api('/api/state')); }
 async function poll(generation) {
@@ -86,9 +152,10 @@ async function poll(generation) {
 }
 function renderChat(state) {
   chatCurrent = state;
+  $('chatMessages').classList.toggle('is-empty', !state.messages.length);
   const busy = ['thinking', 'discarding'].includes(state.status);
   $('chatStatus').textContent = state.message;
-  $('chatSend').disabled = busy;
+  updateComposer();
   $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
   const key = JSON.stringify(state.messages);
   if (key === chatPrevious) return;
@@ -96,8 +163,16 @@ function renderChat(state) {
     const article = document.createElement('article');
     article.className = `chat-message ${row.role === 'user' ? 'user' : 'assistant'}`;
     const name = document.createElement('strong'); name.textContent = row.role === 'user' ? 'You' : 'Local model';
-    const text = document.createElement('p'); text.textContent = row.content;
-    article.append(name, text); return article;
+    article.append(name);
+    const pattern = /```([^\n`]*)\n([\s\S]*?)```/g;
+    let last = 0, match;
+    while ((match = pattern.exec(row.content)) !== null) {
+      if (match.index > last) { const paragraph = document.createElement('p'); paragraph.textContent = row.content.slice(last, match.index); article.append(paragraph); }
+      const pre = document.createElement('pre'), code = document.createElement('code');
+      code.textContent = match[2]; pre.append(code); article.append(pre); last = pattern.lastIndex;
+    }
+    if (last < row.content.length) { const paragraph = document.createElement('p'); paragraph.textContent = row.content.slice(last); article.append(paragraph); }
+    return article;
   }) : [Object.assign(document.createElement('p'), {textContent: 'Start a conversation with an installed Ollama model.'})];
   $('chatMessages').replaceChildren(...rows);
   $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
@@ -118,6 +193,16 @@ async function models() {
   } catch (_) { $('systemStatus').textContent = 'System capacity is unavailable.'; }
   try {
     const data = await api('/api/models');
+    const selectedModel = $('chatModel').value;
+    $('chatModel').replaceChildren(...data.models.map(model => {
+      const option = document.createElement('option'); option.value = model.name;
+      option.textContent = `${model.name} · ${(model.size / 1024 ** 3).toFixed(1)} GiB`; return option;
+    }));
+    if (data.models.some(model => model.name === selectedModel)) $('chatModel').value = selectedModel;
+    else if (data.models.some(model => model.name === 'qwen3.5:4b')) $('chatModel').value = 'qwen3.5:4b';
+    if (!data.models.length) {
+      const option = document.createElement('option'); option.value = ''; option.textContent = 'No downloaded models'; $('chatModel').append(option);
+    }
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
@@ -223,12 +308,33 @@ $('form').addEventListener('submit', async e => {
   } catch (err) { $('error').textContent = err.message; }
 });
 $('targetSelect').addEventListener('change', () => render(current));
+$('taskTargetSelect').addEventListener('change', () => { $('targetSelect').value = $('taskTargetSelect').value; render(current); });
+$('modeChat').addEventListener('click', () => { composerMode = 'chat'; $('composerError').textContent = ''; updateComposer(); });
+$('modeTask').addEventListener('click', () => { composerMode = 'task'; $('composerError').textContent = ''; updateComposer(); });
+$('chatInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('chatForm').requestSubmit(); }
+});
 $('chatForm').addEventListener('submit', async e => {
   e.preventDefault();
   try {
-    await api('/api/chat/send', {model: $('chatModel').value, message: $('chatInput').value});
-    $('chatInput').value = ''; renderChat(await api('/api/chat'));
-  } catch (err) { $('chatStatus').textContent = err.message; }
+    $('composerError').textContent = '';
+    if (composerMode === 'task') {
+      const task = $('chatInput').value;
+      if (['finished', 'limit_reached'].includes(current?.status)) {
+        await api('/api/followup', {run_id: current.run_id, task});
+      } else {
+        const url = new URL($('quickUrl').value);
+        if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) throw new Error('Enter an HTTPS starting page without credentials.');
+        await api('/api/start', {url: url.href, hosts: [url.hostname], model: $('chatModel').value, task, max_steps: 12, control_hints: true});
+        $('url').value = url.href; $('hosts').value = url.hostname; automaticHost = url.hostname;
+        $('model').value = $('chatModel').value; $('task').value = task;
+      }
+      $('chatInput').value = ''; await pollOnce(); $('taskThread').scrollIntoView({behavior: 'smooth', block: 'start'});
+    } else {
+      await api('/api/chat/send', {model: $('chatModel').value, message: $('chatInput').value});
+      $('chatInput').value = ''; renderChat(await api('/api/chat'));
+    }
+  } catch (err) { $('composerError').textContent = err.message; }
 });
 $('chatClear').addEventListener('click', async () => {
   try { await api('/api/chat/clear', {}); renderChat(await api('/api/chat')); }
@@ -237,10 +343,31 @@ $('chatClear').addEventListener('click', async () => {
 $('chatToTask').addEventListener('click', () => {
   const message = [...(chatCurrent?.messages || [])].reverse().find(row => row.role === 'user');
   if (!message) return;
-  const destination = ['finished', 'limit_reached'].includes(current?.status) ? $('followupTask') : $('task');
-  destination.value = message.content;
-  if (!['finished', 'limit_reached'].includes(current?.status)) $('model').value = $('chatModel').value;
-  destination.focus(); destination.scrollIntoView({behavior: 'smooth', block: 'center'});
+  composerMode = 'task'; updateComposer(); $('chatInput').value = message.content; $('chatInput').focus();
+});
+$('taskApprove').addEventListener('click', async () => {
+  $('taskError').textContent = '';
+  try {
+    const selected = $('taskTargetWrap').hidden ? '' : $('taskTargetSelect').value;
+    await api('/api/decision', {approved: true, step: current.step, run_id: current.run_id, target_id: selected ? Number(selected) : null});
+    $('taskApprove').disabled = true; $('taskRevise').disabled = true;
+  } catch (err) { $('taskError').textContent = err.message; }
+});
+$('taskRevise').addEventListener('click', async () => {
+  $('taskError').textContent = '';
+  try {
+    await api('/api/decision', {approved: false, step: current.step, run_id: current.run_id, guidance: $('taskGuidance').value});
+    $('taskGuidance').value = ''; $('taskApprove').disabled = true; $('taskRevise').disabled = true;
+  } catch (err) { $('taskError').textContent = err.message; }
+});
+$('taskStop').addEventListener('click', async () => {
+  $('taskError').textContent = '';
+  try { await api('/api/stop', {}); await pollOnce(); } catch (err) { $('taskError').textContent = err.message; }
+});
+$('taskResume').addEventListener('click', async () => {
+  $('taskError').textContent = '';
+  try { await api('/api/resume', {step: current.step, run_id: current.run_id, guidance: current.status === 'model_error' ? $('taskRetryGuidance').value : ''}); $('taskRetryGuidance').value = ''; await pollOnce(); }
+  catch (err) { $('taskError').textContent = err.message; }
 });
 $('followupForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -304,3 +431,4 @@ $('revoke').addEventListener('click', async () => {
   } catch (err) { $('error').textContent = err.message; }
 });
 if (token) connect(); else showPairing();
+if (window.parent !== window) window.parent.postMessage({type: 'agentpilot:ready'}, 'https://agentpilot-prem.premsinghsodha7.chatgpt.site');
