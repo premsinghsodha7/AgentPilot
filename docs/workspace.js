@@ -10,6 +10,7 @@ const platforms = {
 };
 const $ = id => document.getElementById(id);
 function platform(name) {
+  $('launcherFeedback').hidden = true; $('launcherFallback').hidden = true;
   $('setupCommands').textContent = setup[name]; $('platformHelp').textContent = platforms[name][2];
   $('downloadLauncher').href = platforms[name][0]; $('downloadLauncher').textContent = platforms[name][1];
   for (const id of ['mac','windows','linux']) { $(id).classList.toggle('selected', id === name); $(id).setAttribute('aria-pressed', String(id === name)); }
