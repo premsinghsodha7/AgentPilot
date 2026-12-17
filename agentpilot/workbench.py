@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import json
 import secrets
 import tempfile
@@ -520,19 +521,34 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description="Run the local AgentPilot workbench.")
-    parser.add_argument("--port", type=int, default=0, help="Loopback port; default chooses a free port")
+    parser.add_argument("--port", type=int, default=None, help="Loopback port; 0 chooses a free port")
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--website", action="store_true", help="Allow the official website to embed this workbench; share the private token only inside the local companion frame")
     parser.add_argument("--desktop", action="store_true", help="Enable explicitly approved macOS desktop actions (requires OS permissions)")
     args = parser.parse_args()
-    port = args.port or (8765 if args.website else 0)
-    server = WorkbenchServer(("127.0.0.1", port), Handler, website_enabled=args.website, desktop_enabled=args.desktop)
+    if args.port is not None and not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535.")
+    default_website_port = args.website and args.port is None
+    port = args.port if args.port is not None else (8765 if args.website else 0)
+    try:
+        server = WorkbenchServer(("127.0.0.1", port), Handler, website_enabled=args.website, desktop_enabled=args.desktop)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        if not default_website_port:
+            parser.exit(2, f"Port {port} is already in use. Choose another port with --port, or omit it in website mode to select a free port automatically.\n")
+        server = WorkbenchServer(("127.0.0.1", 0), Handler, website_enabled=args.website, desktop_enabled=args.desktop)
+        print(f"Port 8765 is in use; starting a separate companion on port {server.server_port}.", flush=True)
     url = f"http://127.0.0.1:{server.server_port}/#{server.token}"
     print(f"Open this private local URL: {url}", flush=True)
+    website_url = "https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html"
     if args.website:
+        if server.server_port != 8765:
+            website_url += f"?port={server.server_port}"
+        print(f"Open the website: {website_url}", flush=True)
         print("Website pairing enabled. Paste the code after # into the local companion frame. Restart or revoke to end access.", flush=True)
     if not args.no_open:
-        webbrowser.open("https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html" if args.website else url)
+        webbrowser.open(website_url if args.website else url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
