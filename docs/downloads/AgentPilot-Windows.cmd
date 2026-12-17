@@ -5,7 +5,7 @@ setlocal
  echo.
  echo This installs AgentPilot, Playwright and Chromium in your user account.
  echo Python 3.10+ and Ollama are required. Network access and disk space are needed.
- echo The installer fetches the current public AgentPilot main branch and Python packages.
+ echo Each run fetches and reinstalls the current public AgentPilot main branch and Python packages.
  echo.
  echo Press any key to continue, or close this window to cancel.
  pause >nul
@@ -14,7 +14,7 @@ setlocal
  set "AP_VENV=%LOCALAPPDATA%\AgentPilot\companion-venv"
  py -3 -m venv "%AP_VENV%"
  if errorlevel 1 goto failed
- "%AP_VENV%\Scripts\python.exe" -m pip install --upgrade "https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip"
+ "%AP_VENV%\Scripts\python.exe" -m pip install --upgrade --force-reinstall --no-cache-dir "https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip"
  if errorlevel 1 goto failed
  "%AP_VENV%\Scripts\python.exe" -m playwright install --no-shell chromium
  if errorlevel 1 goto failed
