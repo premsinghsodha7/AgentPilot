@@ -41,8 +41,8 @@ def validate_action(action: object, hosts: set[str], width: int, height: int) ->
         clean.update(x=x, y=y)
     if kind == "type":
         text = action.get("text")
-        if not isinstance(text, str) or len(text) > 2000:
-            raise ValueError("Text is missing or exceeds 2000 characters")
+        if not isinstance(text, str) or not text or len(text) > 2000:
+            raise ValueError("Text must be non-empty and at most 2000 characters")
         clean["text"] = text
     elif kind == "press":
         key = action.get("key")

@@ -38,4 +38,6 @@ def resolve_target(proposal, controls):
     if not matches:
         raise ValueError("Control target is not in the current visible control list")
     chosen = matches[0]
+    if proposal["action"] == "type" and chosen.get("kind") not in {"input", "text", "email", "search", "url", "tel", "number", "textarea"}:
+        raise ValueError("Type actions require a visible text-entry control")
     return {**proposal, "x": chosen["x"], "y": chosen["y"]}

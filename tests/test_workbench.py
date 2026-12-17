@@ -65,6 +65,7 @@ class SessionTests(unittest.TestCase):
             shots = 0
             def is_closed(self): return False
             def goto(self, *args, **kwargs): pass
+            def wait_for_timeout(self, value): pass
             def screenshot(self, **kwargs):
                 self.shots += 1
                 return b"before" if self.shots == 1 else b"after"

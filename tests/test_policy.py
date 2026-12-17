@@ -19,6 +19,8 @@ class PolicyTests(unittest.TestCase):
             validate_action({"action": "navigate", "url": "https://bad.test"}, {"example.com"}, 1280, 800)
         with self.assertRaises(ValueError):
             validate_action({"action": "type", "x": 1, "y": 1, "text": "x" * 2001}, {"example.com"}, 1280, 800)
+        with self.assertRaises(ValueError):
+            validate_action({"action": "type", "x": 1, "y": 1, "text": ""}, {"example.com"}, 1280, 800)
         self.assertEqual(validate_action({"action": "click", "x": 1, "y": 2}, set(), 1280, 800)["x"], 1)
 
     def test_scroll_without_position_uses_viewport_center(self):
