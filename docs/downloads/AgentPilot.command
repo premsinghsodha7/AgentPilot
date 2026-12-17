@@ -1,7 +1,7 @@
 #!/bin/bash
 # AgentPilot launcher: review at https://github.com/premsinghsodha7/AgentPilot
 set -e
-release='59c09dfe4dafa276c92bb2029acf54810d75f004'
+release='6b53620e287af761b08de5da0d9bd5d24c2cb5eb'
 root="${AGENTPILOT_HOME:-$HOME/.agentpilot}"
 venv="$root/companion-venv"
 marker="$root/companion-version"
