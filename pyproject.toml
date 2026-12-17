@@ -12,6 +12,10 @@ license = {text = "MIT"}
 
 [project.scripts]
 agentpilot = "agentpilot.cli:main"
+agentpilot-workbench = "agentpilot.workbench:main"
 
 [tool.setuptools.packages.find]
 include = ["agentpilot*"]
+
+[tool.setuptools.package-data]
+agentpilot = ["web/*.html", "web/*.css", "web/*.js"]
