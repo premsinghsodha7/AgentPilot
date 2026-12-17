@@ -10,13 +10,15 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .cli import HEIGHT, WIDTH, execute
 from .chat import ChatSession
+from .catalog import search_catalog
 from .controls import resolve_target, visible_controls
 from .model import downloaded_models, propose
 from .policy import allowed_url, validate_action
+from .system_info import system_capacity
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
@@ -416,6 +418,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, state); return
         if path == "/api/chat" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             self.send(200, self.server.chat.snapshot()); return
+        if path == "/api/system" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            self.send(200, system_capacity()); return
+        if path == "/api/catalog" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            try:
+                self.send(200, {"models": search_catalog(parse_qs(urlsplit(self.path).query).get("search", [""])[0])})
+            except ValueError as exc:
+                self.send(400, {"error": str(exc)})
+            except RuntimeError as exc:
+                self.send(503, {"error": str(exc)})
+            return
         if path == "/api/models" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             try:
                 self.send(200, {"models": downloaded_models()})

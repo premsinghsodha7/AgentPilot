@@ -4,6 +4,7 @@ const token = fragmentToken || sessionStorage.getItem('agentpilot-token') || '';
 history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);
 let current = null, previous = '', pickerKey = '', chatCurrent = null, chatPrevious = '';
+let automaticHost = 'example.com';
 
 async function api(path, data) {
   const options = {headers: {'X-AgentPilot-Token': token}};
@@ -105,15 +106,52 @@ async function pollChat() {
 async function models() {
   $('refreshModels').disabled = true;
   try {
+    const system = await api('/api/system');
+    const size = bytes => typeof bytes === 'number' ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : 'Unavailable';
+    $('systemStatus').textContent = `Home volume free: ${size(system.home_volume_free_bytes)} · Physical memory: ${size(system.physical_memory_bytes)}`;
+  } catch (_) { $('systemStatus').textContent = 'System capacity is unavailable.'; }
+  try {
     const data = await api('/api/models');
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
+    $('modelList').replaceChildren(...data.models.map(model => {
+      const chip = document.createElement('div'); chip.className = 'model-chip';
+      chip.append(document.createTextNode(model.name));
+      const size = document.createElement('span'); size.textContent = `${(model.size / 1024 ** 3).toFixed(1)} GiB`;
+      chip.append(size); return chip;
+    }));
     $('modelStatus').textContent = `${data.models.length} downloaded model(s) found. Choose an image-capable model for browser tasks.`;
-  } catch (err) { $('modelStatus').textContent = err.message; }
+  } catch (err) { $('modelStatus').textContent = err.message; $('modelList').replaceChildren(); }
   finally { $('refreshModels').disabled = false; }
 }
 $('refreshModels').addEventListener('click', models);
+$('catalogForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('catalogSearch').disabled = true; $('catalogStatus').textContent = 'Searching Hugging Face…';
+  try {
+    const result = await api(`/api/catalog?search=${encodeURIComponent($('catalogQuery').value.trim())}`);
+    $('catalogResults').replaceChildren(...result.models.map(model => {
+      const item = document.createElement('article'); item.className = 'catalog-item';
+      const link = document.createElement('a'); link.href = `https://huggingface.co/${model.id.split('/').map(encodeURIComponent).join('/')}`;
+      link.target = '_blank'; link.rel = 'noreferrer'; link.textContent = model.id;
+      const details = document.createElement('p');
+      const storage = typeof model.storage_bytes === 'number' ? `${(model.storage_bytes / 1024 ** 3).toFixed(1)} GiB repository` : 'Repository size unavailable';
+      details.textContent = `${storage} · ${model.license ? `License: ${model.license}` : 'License: check model card'}${model.pipeline ? ` · ${model.pipeline}` : ''}`;
+      item.append(link, details); return item;
+    }));
+    $('catalogStatus').textContent = result.models.length ? `${result.models.length} public repositories found.` : 'No public repositories found.';
+  } catch (err) { $('catalogStatus').textContent = err.message; $('catalogResults').replaceChildren(); }
+  finally { $('catalogSearch').disabled = false; }
+});
+$('url').addEventListener('input', () => {
+  try {
+    const url = new URL($('url').value);
+    if (url.protocol === 'https:' && ($('hosts').value.trim() === automaticHost || !$('hosts').value.trim())) {
+      automaticHost = url.hostname; $('hosts').value = automaticHost;
+    }
+  } catch (_) { /* Wait for a complete URL. */ }
+});
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   try {

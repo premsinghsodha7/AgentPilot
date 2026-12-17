@@ -34,6 +34,9 @@ class HttpSecurityTests(unittest.TestCase):
         token = self.server.token
         self.assertEqual(self.request("GET", "/api/state", {"X-AgentPilot-Token": token}), 200)
         self.assertEqual(self.request("GET", "/api/state", {"Host": "evil.example", "X-AgentPilot-Token": token}), 403)
+        self.assertEqual(self.request("GET", "/api/system"), 404)
+        self.assertEqual(self.request("GET", "/api/system", {"X-AgentPilot-Token": token}), 200)
+        self.assertEqual(self.request("GET", "/api/catalog?search=qwen"), 404)
 
     def test_mutation_requires_token_and_matching_origin(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
