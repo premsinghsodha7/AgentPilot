@@ -7,17 +7,15 @@ import json
 import secrets
 import tempfile
 import threading
-import time
-import urllib.error
-import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .cli import HEIGHT, WIDTH, execute
+from .chat import ChatSession
 from .controls import resolve_target, visible_controls
-from .model import propose
+from .model import downloaded_models, propose
 from .policy import allowed_url, validate_action
 
 WEB = Path(__file__).parent / "web"
@@ -39,7 +37,9 @@ class Session:
         self.lock = threading.Condition()
         self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
         self.answer = None
+        self.pending_task = None
         self.resume_requested = False
+        self.retry_guidance = ""
         self.cancelled = False
         self.run_id = 0
 
@@ -75,9 +75,11 @@ class Session:
         if type(control_hints) is not bool:
             raise ValueError("Control hints setting must be true or false.")
         with self.lock:
-            if self.state["status"] in {"starting", "thinking", "approval", "executing", "recovering", "model_error", "resuming", "finishing", "stopping"}:
+            if self.state["status"] in {"starting", "thinking", "approval", "executing", "recovering", "model_error", "resuming", "continuing", "finished", "limit_reached", "stopping"}:
                 raise ValueError("A session is already active.")
             self.cancelled, self.answer, self.resume_requested = False, None, False
+            self.pending_task = None
+            self.retry_guidance = ""
             self.run_id += 1
             self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
         threading.Thread(target=self.run, args=(url, task, hosts, model, max_steps, control_hints), daemon=True).start()
@@ -99,16 +101,44 @@ class Session:
     def stop(self):
         with self.lock:
             self.cancelled = True
-            if self.state["status"] in {"starting", "thinking", "approval", "executing", "recovering", "model_error", "resuming"}:
+            if self.state["status"] in {"starting", "thinking", "approval", "executing", "recovering", "model_error", "resuming", "continuing", "finished", "limit_reached"}:
                 self.state["status"] = "stopping"
                 self.state["message"] = "Stopping after the current operation."
             self.lock.notify_all()
 
-    def resume(self, step, run_id):
+    def followup(self, task, run_id):
+        if not isinstance(task, str) or not 1 <= len(task.strip()) <= 4000:
+            raise ValueError("Provide a follow-up task of up to 4000 characters.")
+        with self.lock:
+            if self.state["status"] not in {"finished", "limit_reached"} or self.run_id != run_id or self.pending_task is not None:
+                raise ValueError("This browser session is no longer ready for a follow-up.")
+            self.pending_task = task.strip()
+            self.run_id += 1
+            self.state.update(status="continuing", step=0, message="Preparing the follow-up on the current page.", action=None)
+            self.lock.notify_all()
+
+    def wait_for_followup(self, page, summary, step, status="finished"):
+        with self.lock:
+            if self.pending_task is None:
+                self.state.update(status=status, step=step, message=summary, action=None)
+        while True:
+            with self.lock:
+                if self.cancelled:
+                    return None
+                if self.pending_task is not None:
+                    task, self.pending_task = self.pending_task, None
+                    return task
+                self.lock.wait(timeout=0.5)
+            page.wait_for_timeout(1)
+
+    def resume(self, step, run_id, guidance=""):
+        if not isinstance(guidance, str) or len(guidance) > 500:
+            raise ValueError("Guidance must be text of at most 500 characters.")
         with self.lock:
             if self.state["status"] not in {"recovering", "model_error"} or self.state["step"] != step or self.run_id != run_id or self.resume_requested:
                 raise ValueError("This recovery request is no longer pending.")
             model_retry = self.state["status"] == "model_error"
+            self.retry_guidance = guidance.strip() if model_retry else ""
             self.resume_requested = True
             self.state.update(status="resuming", message="Retrying the local model." if model_retry else "Reopening the last allowed page; no action will be replayed.")
             self.lock.notify_all()
@@ -142,14 +172,16 @@ class Session:
             last_url = url
             step = 0
             opened = False
+            awaiting_followup = False
+            finished_summary = ""
+            completed_status = "finished"
             with tempfile.TemporaryDirectory(prefix="agentpilot-") as profile, sync_playwright() as playwright:
-                while not self.cancelled and step < max_steps:
+                while not self.cancelled and (step < max_steps or awaiting_followup):
                     context = page = None
                     interrupted = False
                     uncertain = False
                     pending = None
                     attempted = False
-                    finished_summary = None
                     step_feedback = ""
                     try:
                         context = playwright.chromium.launch_persistent_context(profile, headless=False, viewport={"width": WIDTH, "height": HEIGHT}, accept_downloads=False, service_workers="block")
@@ -165,7 +197,33 @@ class Session:
                         page.goto(last_url, wait_until="domcontentloaded", timeout=30000)
                         self.event("Reopened the last allowed page; verify its state." if opened else "Opened a separate temporary browser profile.")
                         opened = True
-                        while not self.cancelled and step < max_steps:
+                        if awaiting_followup:
+                            restored = page.screenshot(type="png", animations="disabled")
+                            self.update(screenshot=base64.b64encode(restored).decode(), url=page.url, controls=[])
+                            following = self.wait_for_followup(page, "The browser was reopened; verify the page state. " + finished_summary, step, completed_status)
+                            if following is None:
+                                break
+                            task, step, history, awaiting_followup = following, 0, [], False
+                            next_feedback = "This is a new task on the existing browser page. Reassess the current state."
+                            self.event("Started a follow-up on the existing browser page.")
+                        while not self.cancelled:
+                            if step >= max_steps:
+                                if not allowed_url(page.url, hosts):
+                                    raise RuntimeError("Browser navigated outside the allowlist.")
+                                last_url = page.url
+                                reviewed_image = page.screenshot(type="png", animations="disabled")
+                                self.update(screenshot=base64.b64encode(reviewed_image).decode(), url=last_url, controls=[])
+                                awaiting_followup = True
+                                completed_status = "limit_reached"
+                                finished_summary = "Proposal limit reached; the task may be incomplete. The browser remains open for review or a follow-up."
+                                self.event("Proposal limit reached; browser remains open.")
+                                following = self.wait_for_followup(page, finished_summary, step, completed_status)
+                                if following is None:
+                                    break
+                                task, step, history, awaiting_followup = following, 0, [], False
+                                next_feedback = "This is a new task on the existing browser page. Reassess the current state."
+                                self.event("Started a follow-up on the existing browser page.")
+                                continue
                             step += 1
                             pending = None
                             attempted = False
@@ -208,7 +266,9 @@ class Session:
                             if self.cancelled:
                                 break
                             if model_failed:
-                                next_feedback = (feedback + " The previous model request failed; no action was proposed or executed. Reassess the current page.").strip()
+                                guidance = f" The user adds: {self.retry_guidance}" if self.retry_guidance else ""
+                                self.retry_guidance = ""
+                                next_feedback = (feedback + " The previous model request failed; no action was proposed or executed. Reassess the current page." + guidance).strip()
                                 step -= 1
                                 continue
                             # Pump Playwright events after inference so a closed page cannot yield a stale approval.
@@ -257,9 +317,17 @@ class Session:
                                 continue
                             if proposal["action"] == "finish":
                                 finished_summary = proposal["summary"]
-                                self.update(status="finishing", message="Closing the temporary browser.", action=None)
+                                completed_status = "finished"
                                 pending = None
-                                break
+                                awaiting_followup = True
+                                self.event("Completion accepted. Browser remains open until you close the session.")
+                                following = self.wait_for_followup(page, finished_summary, step)
+                                if following is None:
+                                    break
+                                task, step, history, awaiting_followup = following, 0, [], False
+                                next_feedback = "This is a new task on the existing browser page. Reassess the current state."
+                                self.event("Started a follow-up on the existing browser page.")
+                                continue
                             attempted = True
                             execute(page, proposal)
                             if allowed_url(page.url, hosts):
@@ -291,14 +359,11 @@ class Session:
                             except Exception:
                                 if not interrupted:
                                     raise
-                    if finished_summary is not None:
-                        self.update(status="finished", message=finished_summary, action=None)
-                        self.event("Completion accepted by the user; model summary is unverified.")
-                        return
                     if interrupted:
-                        if step >= max_steps:
-                            self.update(status="stopped", message="Browser connection lost and the proposal limit was reached. Start a new session after checking the page.", action=None, screenshot=None, controls=[])
-                            return
+                        if step >= max_steps and not awaiting_followup:
+                            awaiting_followup = True
+                            completed_status = "limit_reached"
+                            finished_summary = "The browser closed at the proposal limit; the task may be incomplete. " + ("The last approved action's outcome is unknown. " if uncertain else "") + "Verify the result before continuing."
                         if not self.wait_for_resume(step, uncertain):
                             break
                         next_feedback = " ".join(part for part in (step_feedback, next_feedback, "The browser was reopened at the last allowed address. The page was reloaded and unsaved state may be lost. Reassess the current page; never assume the interrupted action completed.") if part)
@@ -314,6 +379,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.token = secrets.token_urlsafe(32)
         self.session = Session()
+        self.chat = ChatSession()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -348,13 +414,12 @@ class Handler(BaseHTTPRequestHandler):
             state = self.server.session.snapshot()
             state["run_id"] = self.server.session.run_id
             self.send(200, state); return
+        if path == "/api/chat" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            self.send(200, self.server.chat.snapshot()); return
         if path == "/api/models" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             try:
-                with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as response:
-                    data = json.loads(response.read())
-                models = [{"name": row.get("name", ""), "size": row.get("size", 0)} for row in data.get("models", []) if isinstance(row, dict)]
-                self.send(200, {"models": models})
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                self.send(200, {"models": downloaded_models()})
+            except RuntimeError:
                 self.send(503, {"error": "Cannot reach local Ollama. Start Ollama and try again."})
             return
         self.send(404, {"error": "Not found"})
@@ -368,6 +433,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= MAX_BODY:
                 raise ValueError("Invalid request size.")
             body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("Request body must be an object.")
             path = urlsplit(self.path).path
             if path == "/api/start":
                 self.server.session.start(body)
@@ -377,10 +444,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.session.decide(body["approved"], body["step"], body["run_id"], body.get("guidance", ""), body.get("target_id"))
             elif path == "/api/stop":
                 self.server.session.stop()
+            elif path == "/api/followup":
+                if type(body.get("run_id")) is not int:
+                    raise ValueError("Invalid follow-up request.")
+                self.server.session.followup(body.get("task"), body["run_id"])
+            elif path == "/api/chat/send":
+                self.server.chat.send(body.get("model"), body.get("message"))
+            elif path == "/api/chat/clear":
+                self.server.chat.clear()
             elif path == "/api/resume":
                 if type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid recovery request.")
-                self.server.session.resume(body["step"], body["run_id"])
+                self.server.session.resume(body["step"], body["run_id"], body.get("guidance", ""))
             else:
                 self.send(404, {"error": "Not found"}); return
             self.send(200, {"ok": True})

@@ -3,7 +3,7 @@ if (fragmentToken) sessionStorage.setItem('agentpilot-token', fragmentToken);
 const token = fragmentToken || sessionStorage.getItem('agentpilot-token') || '';
 history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);
-let current = null, previous = '', pickerKey = '';
+let current = null, previous = '', pickerKey = '', chatCurrent = null, chatPrevious = '';
 
 async function api(path, data) {
   const options = {headers: {'X-AgentPilot-Token': token}};
@@ -20,7 +20,7 @@ async function api(path, data) {
 
 function render(s) {
   current = s;
-  const active = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'finishing', 'stopping'].includes(s.status);
+  const active = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'finished', 'limit_reached', 'stopping'].includes(s.status);
   const canTarget = s.status === 'approval' && ['click', 'type'].includes(s.action?.action) && s.controls?.length;
   const key = canTarget ? `${s.run_id}:${s.step}` : '';
   if (key !== pickerKey) {
@@ -39,7 +39,7 @@ function render(s) {
   $('targetPicker').hidden = !canTarget;
   const selected = canTarget ? s.controls.find(c => String(c.id) === $('targetSelect').value) : null;
   const preview = selected ? {...s.action, x: selected.x, y: selected.y, selected_control: selected.label || selected.kind} : s.action;
-  $('status').textContent = s.status.toUpperCase();
+  $('status').textContent = s.status.replaceAll('_', ' ').toUpperCase();
   $('message').textContent = s.message;
   $('currentUrl').textContent = s.url || 'No page open';
   $('step').textContent = s.step ? `STEP ${s.step} OF ${s.max_steps}` : 'WAITING';
@@ -47,6 +47,8 @@ function render(s) {
   $('approve').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve this action';
   $('revise').disabled = s.status !== 'approval';
   $('stop').disabled = !active || ['finishing', 'stopping'].includes(s.status);
+  $('stop').textContent = ['finished', 'limit_reached'].includes(s.status) ? 'Close browser session' : 'Stop session';
+  $('followupForm').hidden = !['finished', 'limit_reached'].includes(s.status);
   $('resume').hidden = !['recovering', 'model_error'].includes(s.status);
   $('resume').disabled = !['recovering', 'model_error'].includes(s.status);
   $('resume').textContent = s.status === 'model_error' ? 'Retry local model' : 'Reopen last page';
@@ -76,15 +78,42 @@ async function poll() {
   catch (e) { $('error').textContent = `Cannot reach local workbench: ${e.message}`; }
   setTimeout(poll, 1300);
 }
+function renderChat(state) {
+  chatCurrent = state;
+  const busy = ['thinking', 'discarding'].includes(state.status);
+  $('chatStatus').textContent = state.message;
+  $('chatSend').disabled = busy;
+  $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
+  const key = JSON.stringify(state.messages);
+  if (key === chatPrevious) return;
+  const rows = state.messages.length ? state.messages.map(row => {
+    const article = document.createElement('article');
+    article.className = `chat-message ${row.role === 'user' ? 'user' : 'assistant'}`;
+    const name = document.createElement('strong'); name.textContent = row.role === 'user' ? 'You' : 'Local model';
+    const text = document.createElement('p'); text.textContent = row.content;
+    article.append(name, text); return article;
+  }) : [Object.assign(document.createElement('p'), {textContent: 'Start a conversation with an installed Ollama model.'})];
+  $('chatMessages').replaceChildren(...rows);
+  $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
+  chatPrevious = key;
+}
+async function pollChat() {
+  try { renderChat(await api('/api/chat')); }
+  catch (e) { $('chatStatus').textContent = `Cannot reach local chat: ${e.message}`; }
+  setTimeout(pollChat, 1300);
+}
 async function models() {
+  $('refreshModels').disabled = true;
   try {
     const data = await api('/api/models');
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
-    $('modelStatus').textContent = `${data.models.length} local model(s) found. Choose an image-capable model.`;
+    $('modelStatus').textContent = `${data.models.length} downloaded model(s) found. Choose an image-capable model for browser tasks.`;
   } catch (err) { $('modelStatus').textContent = err.message; }
+  finally { $('refreshModels').disabled = false; }
 }
+$('refreshModels').addEventListener('click', models);
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   try {
@@ -93,6 +122,32 @@ $('form').addEventListener('submit', async e => {
   } catch (err) { $('error').textContent = err.message; }
 });
 $('targetSelect').addEventListener('change', () => render(current));
+$('chatForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    await api('/api/chat/send', {model: $('chatModel').value, message: $('chatInput').value});
+    $('chatInput').value = ''; renderChat(await api('/api/chat'));
+  } catch (err) { $('chatStatus').textContent = err.message; }
+});
+$('chatClear').addEventListener('click', async () => {
+  try { await api('/api/chat/clear', {}); renderChat(await api('/api/chat')); }
+  catch (err) { $('chatStatus').textContent = err.message; }
+});
+$('chatToTask').addEventListener('click', () => {
+  const message = [...(chatCurrent?.messages || [])].reverse().find(row => row.role === 'user');
+  if (!message) return;
+  const destination = ['finished', 'limit_reached'].includes(current?.status) ? $('followupTask') : $('task');
+  destination.value = message.content;
+  if (!['finished', 'limit_reached'].includes(current?.status)) $('model').value = $('chatModel').value;
+  destination.focus(); destination.scrollIntoView({behavior: 'smooth', block: 'center'});
+});
+$('followupForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    await api('/api/followup', {run_id: current.run_id, task: $('followupTask').value});
+    $('followupTask').value = ''; await pollOnce();
+  } catch (err) { $('error').textContent = err.message; }
+});
 $('approve').addEventListener('click', async () => {
   try {
     const selected = $('targetPicker').hidden ? '' : $('targetSelect').value;
@@ -110,7 +165,7 @@ $('stop').addEventListener('click', async () => {
   try { await api('/api/stop', {}); await pollOnce(); } catch (err) { $('error').textContent = err.message; }
 });
 $('resume').addEventListener('click', async () => {
-  try { await api('/api/resume', {step: current.step, run_id: current.run_id}); await pollOnce(); }
+  try { await api('/api/resume', {step: current.step, run_id: current.run_id, guidance: current.status === 'model_error' ? $('guidance').value : ''}); $('guidance').value = ''; await pollOnce(); }
   catch (err) { $('error').textContent = err.message; }
 });
 $('export').addEventListener('click', () => {
@@ -119,4 +174,4 @@ $('export').addEventListener('click', () => {
   const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-activity.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
-poll(); models();
+poll(); pollChat(); models();

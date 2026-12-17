@@ -100,6 +100,8 @@ class SessionTests(unittest.TestCase):
             execute.assert_not_called()
             session.decide(True, 2, session.run_id)
             wait_for(lambda: session.snapshot()["status"] == "finished")
+            session.stop()
+            wait_for(lambda: session.snapshot()["status"] == "stopped")
 
     def test_revised_and_executed_actions_are_in_next_model_history(self):
         from types import SimpleNamespace
@@ -146,6 +148,8 @@ class SessionTests(unittest.TestCase):
             wait_for(lambda: session.snapshot()["status"] == "approval" and session.snapshot()["step"] == 4)
             session.decide(True, 4, session.run_id)
             wait_for(lambda: session.snapshot()["status"] == "finished")
+            session.stop()
+            wait_for(lambda: session.snapshot()["status"] == "stopped")
             self.assertEqual(execute.call_count, 1)
             self.assertIn("not executed", seen[1][0][0]["outcome"])
             self.assertIn("Scroll down", seen[1][1])

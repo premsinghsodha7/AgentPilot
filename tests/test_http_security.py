@@ -2,6 +2,7 @@ import http.client
 import json
 import threading
 import unittest
+from unittest.mock import patch
 
 from agentpilot.workbench import Handler, WorkbenchServer
 
@@ -41,3 +42,15 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/stop", {"Origin": origin}, body), 403)
         self.assertEqual(self.request("POST", "/api/stop", {"Origin": "https://evil.example", "X-AgentPilot-Token": token}, body), 403)
         self.assertEqual(self.request("POST", "/api/stop", {"Origin": origin, "X-AgentPilot-Token": token}, body), 200)
+
+    def test_chat_is_local_token_and_origin_protected(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        token = self.server.token
+        body = json.dumps({"model": "local", "message": "hello"})
+        self.assertEqual(self.request("GET", "/api/chat"), 404)
+        self.assertEqual(self.request("GET", "/api/chat", {"X-AgentPilot-Token": token}), 200)
+        with patch.object(self.server.chat, "send") as send:
+            self.assertEqual(self.request("POST", "/api/chat/send", {"Origin": "https://evil.example", "X-AgentPilot-Token": token}, body), 403)
+            send.assert_not_called()
+            self.assertEqual(self.request("POST", "/api/chat/send", {"Origin": origin, "X-AgentPilot-Token": token}, body), 200)
+            send.assert_called_once_with("local", "hello")
