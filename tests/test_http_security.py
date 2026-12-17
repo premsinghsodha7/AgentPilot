@@ -57,3 +57,28 @@ class HttpSecurityTests(unittest.TestCase):
             send.assert_not_called()
             self.assertEqual(self.request("POST", "/api/chat/send", {"Origin": origin, "X-AgentPilot-Token": token}, body), 200)
             send.assert_called_once_with("local", "hello")
+
+    def test_revoke_rotates_token_and_invalidates_old_access(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        old = self.server.token
+        with patch('builtins.print'):
+            self.assertEqual(self.request("POST", "/api/revoke", {"Origin": origin, "X-AgentPilot-Token": old}, '{}'), 200)
+        self.assertNotEqual(old, self.server.token)
+        self.assertEqual(self.request("GET", "/api/state", {"X-AgentPilot-Token": old}), 404)
+        self.assertEqual(self.request("GET", "/api/state", {"X-AgentPilot-Token": self.server.token}), 200)
+
+    def test_framing_is_disabled_unless_website_mode_is_enabled(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
+        response.read(); connection.close()
+        self.server.website_enabled = True
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            self.assertIn("frame-ancestors 'self' https://agentpilot-prem.premsinghsodha7.chatgpt.site", response.getheader("Content-Security-Policy"))
+            response.read(); connection.close()
+        finally:
+            self.server.website_enabled = False

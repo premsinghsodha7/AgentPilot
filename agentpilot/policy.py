@@ -31,7 +31,7 @@ def validate_action(action: object, hosts: set[str], width: int, height: int) ->
     if not isinstance(reason, str) or len(reason) > 500:
         raise ValueError("Invalid reason")
     clean = {"action": kind, "reason": reason}
-    if kind in {"click", "type", "scroll"}:
+    if kind in {"click", "type", "scroll"} or (kind == "press" and ("x" in action or "y" in action)):
         x, y = action.get("x"), action.get("y")
         # A wheel action can safely use the center when a model omits its position.
         if kind == "scroll" and x is None and y is None:

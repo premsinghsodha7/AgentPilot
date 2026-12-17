@@ -16,12 +16,15 @@ from .cli import HEIGHT, WIDTH, execute
 from .chat import ChatSession
 from .catalog import search_catalog
 from .controls import resolve_target, visible_controls
+from .downloads import ModelDownload
+from .desktop import DesktopSession, ACTIVE as DESKTOP_ACTIVE
 from .model import downloaded_models, propose
 from .policy import allowed_url, validate_action
 from .system_info import system_capacity
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
+WEBSITE_ORIGIN = "https://agentpilot-prem.premsinghsodha7.chatgpt.site"
 
 
 def repeats_last_execution(proposal, history):
@@ -30,7 +33,7 @@ def repeats_last_execution(proposal, history):
     kind = proposal.get("action")
     if not last or kind not in {"click", "type", "press"} or last.get("action") != kind:
         return False
-    fields = {"click": ("x", "y"), "type": ("x", "y", "text"), "press": ("key",)}[kind]
+    fields = {"click": ("x", "y"), "type": ("x", "y", "text"), "press": ("key", "x", "y")}[kind]
     return all(proposal.get(field) == last.get(field) for field in fields)
 
 
@@ -377,11 +380,16 @@ class Session:
             self.update(status="error", message=f"Session stopped: {exc}", action=None, screenshot=None, controls=[])
 
 class WorkbenchServer(ThreadingHTTPServer):
-    def __init__(self, address, handler):
+    def __init__(self, address, handler, website_enabled=False, desktop_enabled=False):
         super().__init__(address, handler)
         self.token = secrets.token_urlsafe(32)
+        self.website_enabled = website_enabled
         self.session = Session()
         self.chat = ChatSession()
+        self.download = ModelDownload()
+        self.desktop = DesktopSession(enabled=desktop_enabled)
+        self.mode_lock = threading.Lock()
+        self.auth_lock = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -399,7 +407,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        ancestors = f"'self' {WEBSITE_ORIGIN}" if self.server.website_enabled else "'none'"
+        self.send_header("Content-Security-Policy", f"default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors {ancestors}")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
@@ -420,6 +429,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.server.chat.snapshot()); return
         if path == "/api/system" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             self.send(200, system_capacity()); return
+        if path == "/api/download" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            self.send(200, self.server.download.snapshot()); return
+        if path == "/api/desktop" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+            self.send(200, self.server.desktop.snapshot()); return
         if path == "/api/catalog" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             try:
                 self.send(200, {"models": search_catalog(parse_qs(urlsplit(self.path).query).get("search", [""])[0])})
@@ -437,6 +450,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {"error": "Not found"})
 
     def do_POST(self):
+        # Serialize authentication with revocation so an old credential cannot
+        # authorize a mutation after the token has been rotated.
+        with self.server.auth_lock:
+            self.handle_post()
+
+    def handle_post(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         if not self.valid_host() or self.headers.get("Origin") != origin or not secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
             self.send(403, {"error": "Unauthorized request"}); return
@@ -449,7 +468,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Request body must be an object.")
             path = urlsplit(self.path).path
             if path == "/api/start":
-                self.server.session.start(body)
+                with self.server.mode_lock:
+                    if self.server.desktop.snapshot()['status'] in DESKTOP_ACTIVE:
+                        raise ValueError('Stop the desktop session before starting a browser session.')
+                    self.server.session.start(body)
+            elif path == "/api/desktop/start":
+                with self.server.mode_lock:
+                    if self.server.session.snapshot()['status'] not in {'idle', 'stopped', 'error'}:
+                        raise ValueError('Close the browser session before starting desktop control.')
+                    self.server.desktop.start(body)
+            elif path == "/api/desktop/decision":
+                if type(body.get('approved')) is not bool or type(body.get('run_id')) is not int or type(body.get('step')) is not int:
+                    raise ValueError('Invalid desktop decision.')
+                self.server.desktop.decide(body['approved'], body['run_id'], body['step'])
+            elif path == "/api/desktop/stop":
+                self.server.desktop.stop()
             elif path == "/api/decision":
                 if type(body.get("approved")) is not bool or type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid decision.")
@@ -464,6 +497,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.chat.send(body.get("model"), body.get("message"))
             elif path == "/api/chat/clear":
                 self.server.chat.clear()
+            elif path == "/api/download/start":
+                self.server.download.start(body.get("model"))
+            elif path == "/api/download/cancel":
+                self.server.download.cancel()
+                self.server.desktop.stop()
+            elif path == "/api/revoke":
+                self.server.session.stop()
+                self.server.chat.clear()
+                self.server.download.cancel()
+                self.server.token = secrets.token_urlsafe(32)
+                print(f"New private local URL: http://127.0.0.1:{self.server.server_port}/#{self.server.token}", flush=True)
             elif path == "/api/resume":
                 if type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid recovery request.")
@@ -479,10 +523,15 @@ def main():
     parser = argparse.ArgumentParser(description="Run the local AgentPilot workbench.")
     parser.add_argument("--port", type=int, default=0, help="Loopback port; default chooses a free port")
     parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--website", action="store_true", help="Allow the official website to embed this workbench; share the private token only inside the local companion frame")
+    parser.add_argument("--desktop", action="store_true", help="Enable explicitly approved macOS desktop actions (requires OS permissions)")
     args = parser.parse_args()
-    server = WorkbenchServer(("127.0.0.1", args.port), Handler)
+    port = args.port or (8765 if args.website else 0)
+    server = WorkbenchServer(("127.0.0.1", port), Handler, website_enabled=args.website, desktop_enabled=args.desktop)
     url = f"http://127.0.0.1:{server.server_port}/#{server.token}"
     print(f"Open this private local URL: {url}", flush=True)
+    if args.website:
+        print("Website pairing enabled. Paste the code after # into the local companion frame. Restart or revoke to end access.", flush=True)
     if not args.no_open:
         webbrowser.open(url)
     try:
@@ -491,6 +540,8 @@ def main():
         pass
     finally:
         server.session.stop()
+        server.download.cancel()
+        server.desktop.stop()
         server.server_close()
 
 if __name__ == "__main__":

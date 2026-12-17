@@ -3,6 +3,12 @@ from agentpilot.policy import allowed_url, validate_action
 
 
 class PolicyTests(unittest.TestCase):
+    def test_targeted_keypress_preserves_validated_coordinates(self):
+        action = validate_action({"action": "press", "key": "ArrowUp", "x": 40, "y": 50}, set(), 1280, 800)
+        self.assertEqual((action["x"], action["y"]), (40, 50))
+        with self.assertRaises(ValueError):
+            validate_action({"action": "press", "key": "ArrowUp", "x": 40}, set(), 1280, 800)
+
     def test_navigation_requires_exact_host_and_https(self):
         hosts = {"example.com"}
         for url in ["http://example.com", "https://example.com.evil.test", "https://example.com@evil.test", "https://127.0.0.1", "https://example.com:8443"]:

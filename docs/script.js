@@ -26,3 +26,11 @@ function syncMotionPreference() { motionButton.disabled = reducedMotion.matches;
 syncMotionPreference();
 motionButton.addEventListener('click', () => setMotion(!document.body.classList.contains('motion-paused')));
 reducedMotion.addEventListener('change', syncMotionPreference);
+const companionButton = document.getElementById('connect-companion');
+companionButton.addEventListener('click', () => {
+  const port = Number(document.getElementById('companion-port').value);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) { document.getElementById('connect-status').textContent = 'Enter a port from 1024 to 65535.'; return; }
+  const frame = document.getElementById('companion-frame');
+  frame.src = `http://127.0.0.1:${port}/`; frame.hidden = false;
+  document.getElementById('connect-status').textContent = 'If the companion does not appear, start it with --website and allow your browser’s loopback permission. Paste its private code inside the companion frame.';
+});

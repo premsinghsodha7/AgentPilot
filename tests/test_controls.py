@@ -18,6 +18,13 @@ class ControlTargetTests(unittest.TestCase):
             resolve_target({"action": "type", "target": 1, "text": "42"}, controls)
         self.assertEqual(resolve_target({"action": "type", "target": 2, "text": "42"}, controls)["x"], 30)
 
+    def test_keypress_target_must_be_a_captured_text_control(self):
+        controls = [{"id": 1, "kind": "number", "x": 30, "y": 40}, {"id": 2, "kind": "button", "x": 50, "y": 60}]
+        self.assertEqual(resolve_target({"action": "press", "target": "1", "key": "ArrowUp"}, controls)["x"], 30)
+        for target in [2, 9, True, "field"]:
+            with self.assertRaises(ValueError):
+                resolve_target({"action": "press", "target": target, "key": "ArrowUp"}, controls)
+
 
 if __name__ == "__main__":
     unittest.main()
