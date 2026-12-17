@@ -58,6 +58,15 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/api/chat/send", {"Origin": origin, "X-AgentPilot-Token": token}, body), 200)
             send.assert_called_once_with("local", "hello")
 
+    def test_conversation_routes_require_token_and_matching_origin(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        headers = {"Origin": origin, "X-AgentPilot-Token": self.server.token}
+        self.assertEqual(self.request("GET", "/api/conversations"), 404)
+        self.assertEqual(self.request("GET", "/api/conversations", headers), 200)
+        self.assertEqual(self.request("POST", "/api/conversation/create", {"Origin": "https://evil.example", "X-AgentPilot-Token": self.server.token}, '{}'), 403)
+        self.assertEqual(self.request("POST", "/api/conversation/create", headers, '{}'), 200)
+        self.assertEqual(self.request("POST", "/api/conversation/delete", headers, '{"id":"missing"}'), 400)
+
     def test_cancelling_download_does_not_stop_desktop_session(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         headers = {"Origin": origin, "X-AgentPilot-Token": self.server.token}

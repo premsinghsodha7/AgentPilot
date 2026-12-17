@@ -12,6 +12,8 @@ let modelAvailability = 'checking', modelsRunning = false;
 let desktopCurrent = null;
 let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', dismissedTaskRun = null;
 let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0;
+let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
+const conversationDrafts = new Map();
 const runningStates = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'stopping'];
 
 const viewIds = ['conversation', 'browser-workspace', 'model-library', 'desktop-workspace'];
@@ -279,6 +281,8 @@ function renderChat(state) {
   $('chatMessages').classList.toggle('is-empty', !state.messages.length);
   const busy = ['thinking', 'discarding'].includes(state.status);
   $('thinkingIndicator').hidden = state.status !== 'thinking';
+  $('stopResponse').hidden = state.status !== 'thinking';
+  $('retryResponse').hidden = busy || state.messages.at(-1)?.role !== 'user';
   $('exportChat').disabled = !state.messages.length;
   $('chatStatus').textContent = state.message;
   updateComposer();
@@ -307,12 +311,109 @@ function renderChat(state) {
   $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
   chatPrevious = key; renderedMessageCount = state.messages.length;
 }
+function renderConversationList() {
+  const query = $('conversationSearch').value.trim().toLocaleLowerCase();
+  const key = JSON.stringify([conversationList, conversationId, query]);
+  if (key === conversationListKey) return;
+  conversationListKey = key;
+  const matches = conversationList.filter(row => row.title.toLocaleLowerCase().includes(query));
+  const nodes = matches.map(row => {
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = 'conversation-item'; button.classList.toggle('selected', row.id === conversationId);
+    if (row.id === conversationId) button.setAttribute('aria-current', 'true');
+    const title = document.createElement('span'); title.textContent = row.title; button.append(title);
+    if (['thinking', 'discarding'].includes(row.status)) {
+      const dot = document.createElement('span'); dot.className = 'conversation-busy'; dot.setAttribute('aria-label', 'Model responding'); button.append(dot);
+    }
+    button.addEventListener('click', () => selectConversation(row.id)); return button;
+  });
+  if (!nodes.length) {
+    const empty = document.createElement('p'); empty.className = 'conversation-empty';
+    empty.textContent = query ? 'No matching conversations.' : 'No conversations yet.'; nodes.push(empty);
+  }
+  $('conversationList').replaceChildren(...nodes);
+  $('renameConversation').disabled = !conversationId; $('deleteConversation').disabled = !conversationId;
+}
+function rememberDraft() {
+  if (conversationId) conversationDrafts.set(conversationId, {text: $('chatInput').value, context: attachedContext});
+}
+function restoreDraft(id) {
+  const draft = conversationDrafts.get(id);
+  clearContext(); $('chatInput').value = draft?.text || '';
+  if (draft?.context) {
+    attachedContext = draft.context; $('contextName').textContent = attachedContext.name;
+    $('contextDetails').textContent = `${attachedContext.text.length.toLocaleString()} characters · ready to include`;
+    $('contextCard').hidden = false;
+  }
+}
+async function selectConversation(id) {
+  if (!conversationList.some(row => row.id === id)) return;
+  if (id !== conversationId) {
+    rememberDraft(); conversationId = id; conversationEpoch++; restoreDraft(id);
+    sessionStorage.setItem('agentpilot-conversation', id);
+    chatPrevious = ''; renderedMessageCount = 0;
+    renderChat({messages: [], status: 'idle', message: 'Opening conversation…'});
+  }
+  $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = true;
+  composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); renderConversationList();
+  const epoch = conversationEpoch;
+  try { const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`); if (epoch === conversationEpoch) renderChat(state); }
+  catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
+}
 async function pollChat(generation) {
   if (generation !== pollGeneration) return;
-  try { renderChat(await api('/api/chat')); }
-  catch (e) { $('chatStatus').textContent = `Cannot reach local chat: ${e.message}`; }
-  setTimeout(() => pollChat(generation), 1300);
+  try {
+    const data = await api('/api/conversations');
+    if (generation !== pollGeneration) return;
+    conversationList = data.conversations;
+    if (!conversationList.some(row => row.id === conversationId)) {
+      const saved = sessionStorage.getItem('agentpilot-conversation');
+      const next = conversationList.find(row => row.id === saved) || conversationList[0];
+      if (next) await selectConversation(next.id);
+    } else {
+      const id = conversationId, epoch = conversationEpoch;
+      const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
+      if (epoch === conversationEpoch) renderChat(state);
+    }
+    renderConversationList();
+  } catch (e) { $('chatStatus').textContent = `Cannot reach local chat: ${e.message}`; }
+  if (generation === pollGeneration) setTimeout(() => pollChat(generation), 1300);
 }
+async function responseAction(path, button, extra = {}) {
+  const id = conversationId, epoch = conversationEpoch; if (!id) return;
+  button.disabled = true;
+  try {
+    await api(path, {id, ...extra});
+    const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
+    if (epoch === conversationEpoch) renderChat(state);
+  } catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
+  finally { button.disabled = false; }
+}
+$('stopResponse').addEventListener('click', () => responseAction('/api/conversation/stop', $('stopResponse')));
+$('retryResponse').addEventListener('click', () => responseAction('/api/conversation/retry', $('retryResponse'), {model: $('chatModel').value}));
+$('conversationSearch').addEventListener('input', renderConversationList);
+$('renameConversation').addEventListener('click', () => {
+  const row = conversationList.find(item => item.id === conversationId); if (!row) return;
+  $('deleteConversationConfirm').hidden = true; $('renameConversationForm').hidden = false;
+  $('conversationTitle').value = row.title; $('conversationTitle').focus();
+});
+$('cancelConversationTitle').addEventListener('click', () => { $('renameConversationForm').hidden = true; });
+$('saveConversationTitle').addEventListener('click', async () => {
+  try {
+    await api('/api/conversation/rename', {id: conversationId, title: $('conversationTitle').value});
+    $('renameConversationForm').hidden = true; conversationList = (await api('/api/conversations')).conversations; renderConversationList();
+  } catch (err) { $('chatStatus').textContent = err.message; }
+});
+$('deleteConversation').addEventListener('click', () => { $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = false; });
+$('cancelDeleteConversation').addEventListener('click', () => { $('deleteConversationConfirm').hidden = true; });
+$('confirmDeleteConversation').addEventListener('click', async () => {
+  const id = conversationId;
+  try {
+    const result = await api('/api/conversation/delete', {id}); conversationDrafts.delete(id);
+    if (conversationId === id) { conversationId = null; conversationEpoch++; clearContext(); $('chatInput').value = ''; }
+    conversationList = (await api('/api/conversations')).conversations; await selectConversation(result.id);
+  } catch (err) { $('chatStatus').textContent = err.message; }
+});
 async function models() {
   if (modelsRunning) return;
   modelsRunning = true; $('refreshModels').disabled = true;
@@ -493,22 +594,25 @@ $('chatForm').addEventListener('submit', async e => {
       }
       $('chatInput').value = ''; clearContext(); await pollOnce(); $('taskThread').scrollIntoView({behavior: 'smooth', block: 'start'});
     } else {
-      await api('/api/chat/send', {model: $('chatModel').value, message: messageWithContext()});
-      $('chatInput').value = ''; clearContext(); renderChat(await api('/api/chat'));
+      if (!conversationId) throw new Error('Wait for the conversation to load.');
+      const id = conversationId, epoch = conversationEpoch, draftText = $('chatInput').value, draftContext = attachedContext;
+      await api('/api/conversation/send', {id, model: $('chatModel').value, message: messageWithContext()});
+      if (epoch === conversationEpoch && $('chatInput').value === draftText && attachedContext === draftContext) {
+        $('chatInput').value = ''; clearContext();
+      } else {
+        const draft = conversationDrafts.get(id);
+        if (draft && draft.text === draftText && draft.context === draftContext) conversationDrafts.delete(id);
+      }
+      const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
+      if (epoch === conversationEpoch) renderChat(state);
     }
   } catch (err) { $('composerError').textContent = err.message; }
 });
-$('chatClear').addEventListener('click', () => {
-  if (chatCurrent?.messages?.length || ['thinking', 'discarding'].includes(chatCurrent?.status)) {
-    $('newChatConfirm').hidden = false; return;
-  }
-  clearContext(); dismissFinishedTask(); composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); $('chatInput').focus();
-});
-$('cancelNewChat').addEventListener('click', () => { $('newChatConfirm').hidden = true; });
-$('confirmNewChat').addEventListener('click', async () => {
+$('chatClear').addEventListener('click', async () => {
   try {
-    await api('/api/chat/clear', {}); renderChat(await api('/api/chat')); $('newChatConfirm').hidden = true;
-    clearContext(); dismissFinishedTask(); composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); $('chatInput').focus();
+    const result = await api('/api/conversation/create', {});
+    conversationList = (await api('/api/conversations')).conversations;
+    await selectConversation(result.id); $('chatInput').focus();
   } catch (err) { $('chatStatus').textContent = err.message; }
 });
 $('chatToTask').addEventListener('click', () => {
@@ -604,7 +708,7 @@ $('pairForm').addEventListener('submit', async e => {
 });
 $('revoke').addEventListener('click', async () => {
   try {
-    await api('/api/revoke', {}); sessionStorage.removeItem('agentpilot-token'); token = '';
+    await api('/api/revoke', {}); sessionStorage.removeItem('agentpilot-token'); sessionStorage.removeItem('agentpilot-conversation'); conversationDrafts.clear(); conversationList = []; conversationListKey = ''; conversationId = null; conversationEpoch++; chatCurrent = null; chatPrevious = ''; clearContext(); $('chatInput').value = ''; $('chatMessages').replaceChildren(); $('conversationList').replaceChildren(); token = '';
     showPairing('Access revoked. A new private code is printed in the companion terminal.');
   } catch (err) { $('error').textContent = err.message; }
 });
