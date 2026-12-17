@@ -11,8 +11,9 @@ let lastDownloadStatus = '';
 let modelAvailability = 'checking', modelsRunning = false;
 let desktopCurrent = null;
 let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', dismissedTaskRun = null;
-let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0;
+let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scrollRequested = false;
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
+let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
 const conversationDrafts = new Map();
 const runningStates = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'stopping'];
 
@@ -112,15 +113,64 @@ function messageWithContext() {
   if (combined.length > 4000) throw new Error('Message and attached text must total at most 4,000 characters.');
   return combined;
 }
+function copyIcon(done = false) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', done ? 'M5 12l4 4L19 6' : 'M9 9h10v11H9z M15 9V5H5v11h4'); svg.append(path); return svg;
+}
 function copyControl(text, label) {
   const button = document.createElement('button'); button.type = 'button'; button.className = 'copy-action';
-  button.textContent = label; button.setAttribute('aria-label', label);
+  button.setAttribute('aria-label', label); button.title = label; button.append(copyIcon());
   button.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; }
-    catch (_) { button.textContent = 'Select text to copy'; }
-    setTimeout(() => { button.textContent = label; }, 2200);
+    try { await navigator.clipboard.writeText(text); button.replaceChildren(copyIcon(true)); button.setAttribute('aria-label', 'Copied'); button.title = 'Copied'; }
+    catch (_) { button.setAttribute('aria-label', 'Copy unavailable; select text manually'); button.title = 'Copy unavailable; select text manually'; }
+    setTimeout(() => { button.replaceChildren(copyIcon()); button.setAttribute('aria-label', label); button.title = label; }, 2200);
   });
   return button;
+}
+const escapeMarkup = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+marked.use({renderer: {html(token) { return escapeMarkup(token.text); }, image(token) { return escapeMarkup(token.text || 'Image'); }}});
+function renderMarkdown(text) {
+  const container = document.createElement('div'); container.className = 'message-markdown';
+  try {
+    const html = marked.parse(text, {gfm: true, breaks: false});
+    const fragment = DOMPurify.sanitize(html, {RETURN_DOM_FRAGMENT: true,
+      ALLOWED_TAGS: ['p', 'br', 'hr', 'strong', 'em', 'del', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input'],
+      ALLOWED_ATTR: ['href', 'title', 'class', 'start', 'align', 'type', 'checked', 'disabled']});
+    container.append(fragment);
+    container.querySelectorAll('input').forEach(input => { if (input.type !== 'checkbox') input.remove(); else input.disabled = true; });
+    container.querySelectorAll('a').forEach(link => {
+      try { const url = new URL(link.getAttribute('href'), location.href); if (!['https:', 'http:', 'mailto:'].includes(url.protocol)) link.removeAttribute('href'); }
+      catch (_) { link.removeAttribute('href'); }
+      link.setAttribute('rel', 'noopener noreferrer'); link.setAttribute('target', '_blank');
+    });
+    container.querySelectorAll('pre').forEach(pre => {
+      const code = pre.querySelector('code'); const wrap = document.createElement('div'); wrap.className = 'code-block';
+      const bar = document.createElement('div'); bar.className = 'code-toolbar';
+      const lang = document.createElement('span'); const language = code?.className.match(/(?:^|\s)language-([a-z0-9_+.-]{1,30})/i);
+      lang.textContent = language ? language[1] : 'Code'; bar.append(lang, copyControl(code?.textContent || pre.textContent, 'Copy code'));
+      pre.replaceWith(wrap); wrap.append(bar, pre);
+    });
+  } catch (_) { container.textContent = text; }
+  return container;
+}
+function messageAction(symbol, label, handler) {
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'message-action';
+  button.textContent = symbol; button.title = label; button.setAttribute('aria-label', label); button.addEventListener('click', handler);
+  return button;
+}
+function branchControl(index) {
+  return messageAction('⑂', 'Branch conversation here', async () => {
+    const id = conversationId, epoch = conversationEpoch; if (!id) return;
+    try {
+      const result = await api('/api/conversation/fork', {id, through: index});
+      conversationList = (await api('/api/conversations')).conversations; renderConversationList();
+      if (epoch === conversationEpoch) await selectConversation(result.id);
+    } catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
+  });
 }
 $('exportChat').addEventListener('click', () => {
   const messages = chatCurrent?.messages || []; if (!messages.length) return;
@@ -136,13 +186,16 @@ function updateComposer() {
   const sessionActive = followup || runningStates.includes(current?.status);
   $('modeChat').classList.toggle('selected', !isTask); $('modeTask').classList.toggle('selected', isTask);
   $('modeChat').setAttribute('aria-pressed', String(!isTask)); $('modeTask').setAttribute('aria-pressed', String(isTask));
-  $('taskStartFields').hidden = !isTask; $('quickUrl').required = isTask && !followup;
-  $('quickUrl').disabled = isTask && sessionActive;
+  $('taskStartFields').hidden = !isTask || sessionActive; $('taskSessionNotice').hidden = !isTask || !sessionActive;
+  $('taskSessionNotice').textContent = 'Active browser task: review proposals above. Follow-ups reuse the same allowed sites and model.';
+  $('quickUrl').required = isTask && !followup;
+  $('quickUrl').disabled = isTask && sessionActive; $('quickHosts').disabled = isTask && sessionActive; $('quickSteps').disabled = isTask && sessionActive;
   $('chatModel').disabled = isTask && sessionActive;
   if (isTask && sessionActive && current?.model && Array.from($('chatModel').options).some(option => option.value === current.model)) $('chatModel').value = current.model;
-  $('quickScope').textContent = sessionActive ? `This session uses the same browser, allowed sites, and model (${current?.model || 'selected at start'}).` : 'The starting website is allowed for this session. Add other domains in advanced controls.';
+  $('quickScope').textContent = sessionActive ? `This session uses the same browser, allowed sites, and model (${current?.model || 'selected at start'}).` : 'The starting website is allowed for this session. Add exact hostnames only if the task needs them.';
   $('chatInput').placeholder = isTask ? 'Describe what you want the agent to do…' : 'Ask anything…';
-  $('chatSend').textContent = isTask ? (followup ? 'Continue task' : 'Start task') : 'Send message';
+  const sendLabel = isTask ? (followup ? 'Continue task' : 'Start task') : 'Send message';
+  $('chatSend').textContent = '↑'; $('chatSend').setAttribute('aria-label', sendLabel); $('chatSend').title = sendLabel;
   $('chatSend').disabled = isTask ? runningStates.includes(current?.status) : ['thinking', 'discarding'].includes(chatCurrent?.status);
 }
 
@@ -173,8 +226,30 @@ async function api(path, data) {
   return body;
 }
 
+function renderAudit(state) {
+  const entries = state?.audit || [], filter = $('auditFilter').value;
+  const executed = entries.filter(row => row.outcome === 'executed').length;
+  const reviewed = entries.filter(row => row.outcome === 'revision requested').length;
+  const interrupted = entries.filter(row => ['cancelled: page changed', 'outcome unknown', 'not executed'].includes(row.outcome)).length;
+  $('auditCounts').textContent = `${executed} executed · ${reviewed} revision${reviewed === 1 ? '' : 's'} · ${interrupted} interrupted or cancelled`;
+  const filtered = entries.filter(row => filter === 'all' || (filter === 'proposed' && row.outcome === 'proposed') || (filter === 'executed' && row.outcome === 'executed') || (filter === 'attention' && ['revision requested', 'cancelled: page changed', 'outcome unknown', 'not executed'].includes(row.outcome)));
+  const nodes = filtered.map(row => {
+    const li = document.createElement('li'), label = document.createElement('span'), time = document.createElement('time');
+    label.textContent = `Run ${row.run ?? 1} · step ${row.step} · ${row.action} · ${row.outcome}`;
+    time.textContent = new Date(row.time * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+    li.append(label, time); return li;
+  });
+  if (!nodes.length) { const li = document.createElement('li'); li.textContent = 'No matching events yet.'; nodes.push(li); }
+  $('auditList').replaceChildren(...nodes);
+}
+$('auditFilter').addEventListener('change', () => renderAudit(current));
+const revisionPresets = {target: 'The target is incorrect. Reinspect the visible controls and choose the intended target.', rethink: 'Reconsider this step and propose a different approach.', explain: 'Explain the visible state and what remains to be done before taking further action.'};
+document.querySelectorAll('[data-revision]').forEach(button => button.addEventListener('click', () => {
+  $('taskGuidance').value = revisionPresets[button.dataset.revision] || ''; $('taskGuidance').focus();
+}));
 function render(s) {
   current = s; syncConversationPresence();
+  renderAudit(s);
   const active = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'finished', 'limit_reached', 'stopping'].includes(s.status);
   const canTarget = s.status === 'approval' && (['click', 'type'].includes(s.action?.action) || (s.action?.action === 'press' && 'x' in s.action)) && s.controls?.length;
   const key = canTarget ? `${s.run_id}:${s.step}` : '';
@@ -256,6 +331,7 @@ function render(s) {
     $('taskDecision').hidden = s.status !== 'approval';
     $('taskActionTitle').textContent = s.action?.action === 'finish' ? 'Review the result' : 'Review the next action';
     $('taskActionSummary').textContent = actionSummary(preview);
+    $('taskActionHint').textContent = ({click: 'A click can change a page or submit a form. Check the target carefully.', type: 'Check the text and its destination before approving.', navigate: 'Check the destination and allowed hostname before approving.', finish: 'Review the page before accepting this completion claim.'})[preview?.action] || 'Review the action and visible page before approving.';
     $('taskActionRaw').textContent = preview ? JSON.stringify(preview, null, 2) : '';
     $('taskTargetWrap').hidden = !canTarget;
     $('taskApprove').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve action';
@@ -276,7 +352,17 @@ async function poll(generation) {
   catch (e) { $('error').textContent = `Cannot reach local workbench: ${e.message}`; }
   setTimeout(() => poll(generation), 1300);
 }
+function chatNearBottom() {
+  const panel = document.querySelector('.workspace-main');
+  return panel.scrollHeight - panel.scrollTop - panel.clientHeight < 160;
+}
+function scrollChatToBottom() {
+  const panel = document.querySelector('.workspace-main');
+  requestAnimationFrame(() => panel.scrollTo({top: panel.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}));
+}
 function renderChat(state) {
+  if (Number.isInteger(state.revision) && Number.isInteger(chatCurrent?.revision) && state.revision < chatCurrent.revision) return;
+  const follow = scrollRequested || chatNearBottom(), previousStatus = chatCurrent?.status;
   chatCurrent = state; syncConversationPresence();
   $('chatMessages').classList.toggle('is-empty', !state.messages.length);
   const busy = ['thinking', 'discarding'].includes(state.status);
@@ -288,35 +374,37 @@ function renderChat(state) {
   updateComposer();
   $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
   const key = JSON.stringify(state.messages);
-  if (key === chatPrevious) return;
+  if (key === chatPrevious) { if (follow && previousStatus !== state.status) scrollChatToBottom(); scrollRequested = false; return; }
   const rows = state.messages.length ? state.messages.map((row, index) => {
     const article = document.createElement('article');
     article.className = `chat-message ${row.role === 'user' ? 'user' : 'assistant'}`;
     if (state.messages.length > renderedMessageCount && index === state.messages.length - 1) article.classList.add('fresh');
     const name = document.createElement('strong'); name.textContent = row.role === 'user' ? 'You' : 'Local model';
     article.append(name);
-    const pattern = /```([^\n`]*)\n([\s\S]*?)```/g;
-    let last = 0, match;
-    while ((match = pattern.exec(row.content)) !== null) {
-      if (match.index > last) { const paragraph = document.createElement('p'); paragraph.textContent = row.content.slice(last, match.index); article.append(paragraph); }
-      const wrap = document.createElement('div'), pre = document.createElement('pre'), code = document.createElement('code');
-      wrap.className = 'code-block'; code.textContent = match[2]; pre.append(code);
-      wrap.append(copyControl(match[2], 'Copy code'), pre); article.append(wrap); last = pattern.lastIndex;
+    const actions = document.createElement('div'); actions.className = 'message-actions';
+    if (row.role === 'assistant') {
+      article.append(renderMarkdown(row.content)); actions.append(copyControl(row.content, 'Copy reply'));
+    } else {
+      const paragraph = document.createElement('p'); paragraph.textContent = row.content; article.append(paragraph);
+      actions.append(messageAction('↺', 'Use message as draft', () => {
+        const input = $('chatInput'), next = row.content + (input.value ? '\n\n' + input.value : '');
+        if (next.length > 4000) { $('composerError').textContent = 'The message is too long for the current draft.'; return; }
+        input.value = next; resizeComposer(); input.focus();
+      }));
     }
-    if (last < row.content.length) { const paragraph = document.createElement('p'); paragraph.textContent = row.content.slice(last); article.append(paragraph); }
-    if (row.role === 'assistant') article.append(copyControl(row.content, 'Copy reply'));
+    actions.append(branchControl(index)); article.append(actions);
     return article;
   }) : [Object.assign(document.createElement('p'), {textContent: 'Start a conversation with an installed Ollama model.'})];
   $('chatMessages').replaceChildren(...rows);
-  $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
-  chatPrevious = key; renderedMessageCount = state.messages.length;
+  if (follow) scrollChatToBottom();
+  scrollRequested = false; chatPrevious = key; renderedMessageCount = state.messages.length;
 }
 function renderConversationList() {
   const query = $('conversationSearch').value.trim().toLocaleLowerCase();
-  const key = JSON.stringify([conversationList, conversationId, query]);
+  const key = JSON.stringify([conversationList, conversationId, query, conversationSearchIds ? [...conversationSearchIds] : null]);
   if (key === conversationListKey) return;
   conversationListKey = key;
-  const matches = conversationList.filter(row => row.title.toLocaleLowerCase().includes(query));
+  const matches = query ? conversationList.filter(row => conversationSearchIds?.has(row.id)) : conversationList;
   const nodes = matches.map(row => {
     const button = document.createElement('button'); button.type = 'button';
     button.className = 'conversation-item'; button.classList.toggle('selected', row.id === conversationId);
@@ -329,7 +417,7 @@ function renderConversationList() {
   });
   if (!nodes.length) {
     const empty = document.createElement('p'); empty.className = 'conversation-empty';
-    empty.textContent = query ? 'No matching conversations.' : 'No conversations yet.'; nodes.push(empty);
+    empty.textContent = query ? (conversationSearchIds ? 'No matching conversations.' : 'Searching local history…') : 'No conversations yet.'; nodes.push(empty);
   }
   $('conversationList').replaceChildren(...nodes);
   $('renameConversation').disabled = !conversationId; $('deleteConversation').disabled = !conversationId;
@@ -339,7 +427,7 @@ function rememberDraft() {
 }
 function restoreDraft(id) {
   const draft = conversationDrafts.get(id);
-  clearContext(); $('chatInput').value = draft?.text || '';
+  clearContext(); $('chatInput').value = draft?.text || ''; resizeComposer();
   if (draft?.context) {
     attachedContext = draft.context; $('contextName').textContent = attachedContext.name;
     $('contextDetails').textContent = `${attachedContext.text.length.toLocaleString()} characters · ready to include`;
@@ -351,11 +439,11 @@ async function selectConversation(id) {
   if (id !== conversationId) {
     rememberDraft(); conversationId = id; conversationEpoch++; restoreDraft(id);
     sessionStorage.setItem('agentpilot-conversation', id);
-    chatPrevious = ''; renderedMessageCount = 0;
+    chatPrevious = ''; renderedMessageCount = 0; chatCurrent = null;
     renderChat({messages: [], status: 'idle', message: 'Opening conversation…'});
   }
-  $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = true;
-  composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); renderConversationList();
+  $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = true; $('clearConversationsConfirm').hidden = true;
+  scrollRequested = true; composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); renderConversationList();
   const epoch = conversationEpoch;
   try { const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`); if (epoch === conversationEpoch) renderChat(state); }
   catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
@@ -365,15 +453,18 @@ async function pollChat(generation) {
   try {
     const data = await api('/api/conversations');
     if (generation !== pollGeneration) return;
+    const listChanged = JSON.stringify(conversationList) !== JSON.stringify(data.conversations);
     conversationList = data.conversations;
+    if (listChanged && $('conversationSearch').value.trim()) scheduleConversationSearch();
     if (!conversationList.some(row => row.id === conversationId)) {
       const saved = sessionStorage.getItem('agentpilot-conversation');
       const next = conversationList.find(row => row.id === saved) || conversationList[0];
       if (next) await selectConversation(next.id);
     } else {
       const id = conversationId, epoch = conversationEpoch;
-      const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
-      if (epoch === conversationEpoch) renderChat(state);
+      const revision = Number.isInteger(chatCurrent?.revision) ? `&revision=${chatCurrent.revision}` : '';
+      const state = await api(`/api/conversation?id=${encodeURIComponent(id)}${revision}`);
+      if (epoch === conversationEpoch && !state.unchanged) renderChat(state);
     }
     renderConversationList();
   } catch (e) { $('chatStatus').textContent = `Cannot reach local chat: ${e.message}`; }
@@ -391,7 +482,104 @@ async function responseAction(path, button, extra = {}) {
 }
 $('stopResponse').addEventListener('click', () => responseAction('/api/conversation/stop', $('stopResponse')));
 $('retryResponse').addEventListener('click', () => responseAction('/api/conversation/retry', $('retryResponse'), {model: $('chatModel').value}));
-$('conversationSearch').addEventListener('input', renderConversationList);
+let restorePending = null, restoreGeneration = 0;
+function clearRestore() { restoreGeneration++; restorePending = null; $('restoreFile').value = ''; $('restoreConfirm').hidden = true; }
+$('backupHistory').addEventListener('click', async () => {
+  try {
+    const backup = await api('/api/conversations/backup');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'}));
+    const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-history-backup.json'; document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000); $('restoreStatus').textContent = 'Backup downloaded. It contains private chat and recipe text.';
+  } catch (err) { $('restoreStatus').textContent = err.message; }
+});
+$('chooseRestore').addEventListener('click', () => $('restoreFile').click());
+$('restoreFile').addEventListener('change', async event => {
+  const file = event.target.files?.[0]; clearRestore(); if (!file) return;
+  const generation = restoreGeneration;
+  try {
+    if (file.size > 10 * 1024 * 1024) throw new Error('Choose a backup of 10 MB or less.');
+    const data = JSON.parse(await file.text()); if (generation !== restoreGeneration) return;
+    if (data?.format !== 'agentpilot-history' || data.version !== 1 || !Array.isArray(data.conversations) || !Array.isArray(data.recipes)) throw new Error('Choose a valid AgentPilot backup.');
+    if (new TextEncoder().encode(JSON.stringify(data)).length > 10 * 1024 * 1024) throw new Error('The backup is too large to restore.');
+    restorePending = data;
+    $('restoreSummary').textContent = `Merge ${data.conversations.length} conversations and ${data.recipes.length} recipes from ${file.name}?`;
+    $('restoreConfirm').hidden = false; $('restoreStatus').textContent = 'Review before merging.';
+  } catch (err) { if (generation === restoreGeneration) $('restoreStatus').textContent = err instanceof SyntaxError ? 'The backup is not valid JSON.' : err.message; }
+});
+$('cancelRestore').addEventListener('click', clearRestore);
+$('confirmRestore').addEventListener('click', async () => {
+  if (!restorePending) return;
+  try {
+    const result = await api('/api/conversations/restore', restorePending); clearRestore();
+    conversationList = (await api('/api/conversations')).conversations; renderConversationList(); await loadRecipes();
+    $('restoreStatus').textContent = `Merged ${result.conversations} conversations and ${result.recipes} recipes.`;
+  } catch (err) { $('restoreStatus').textContent = err.message; }
+});
+$('clearConversations').addEventListener('click', () => {
+  $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = true; $('clearConversationsConfirm').hidden = false;
+});
+$('cancelClearConversations').addEventListener('click', () => { $('clearConversationsConfirm').hidden = true; });
+$('confirmClearConversations').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/conversations/clear', {});
+    conversationDrafts.clear(); conversationId = null; conversationEpoch++; clearContext(); $('chatInput').value = ''; resizeComposer();
+    sessionStorage.removeItem('agentpilot-conversation'); conversationList = (await api('/api/conversations')).conversations;
+    await selectConversation(result.id);
+  } catch (err) { $('chatStatus').textContent = err.message; }
+});
+const builtInRecipes = {
+  'builtin:brief': 'Read the current page and summarize its purpose, main points, and any important limitations. Do not submit forms.',
+  'builtin:compare': 'Compare the options visible on this site. For each option, list the available details and note missing information. Do not purchase or submit anything.',
+  'builtin:extract': 'Extract the relevant facts visible on this site into a clear table. Distinguish unknown information from facts, and include the page source.',
+  'builtin:form': 'Inspect the form and identify its fields. Prepare a draft using only information I provide; do not submit it.',
+  'builtin:verify': 'Check the current page against my stated criteria. Report what is visibly confirmed, what is missing, and anything uncertain.'
+};
+let savedRecipes = [];
+async function loadRecipes(selected = '') {
+  const data = await api('/api/recipes'); savedRecipes = data.recipes;
+  const select = $('recipeSelect');
+  for (const option of [...select.querySelectorAll('[data-saved-recipe]')]) option.remove();
+  for (const recipe of savedRecipes) {
+    const option = document.createElement('option'); option.value = `saved:${recipe.id}`; option.textContent = `Saved · ${recipe.name}`; option.dataset.savedRecipe = 'true'; select.append(option);
+  }
+  if (selected && [...select.options].some(option => option.value === selected)) select.value = selected;
+  $('deleteRecipe').hidden = !select.value.startsWith('saved:');
+}
+$('recipeSelect').addEventListener('change', () => { $('deleteRecipe').hidden = !$('recipeSelect').value.startsWith('saved:'); $('deleteRecipeConfirm').hidden = true; });
+$('insertRecipe').addEventListener('click', () => {
+  const value = $('recipeSelect').value;
+  const recipe = builtInRecipes[value] || savedRecipes.find(item => `saved:${item.id}` === value)?.instructions;
+  if (!recipe) { $('recipeStatus').textContent = 'Choose a recipe first.'; return; }
+  const input = $('chatInput'), next = recipe + (input.value.trim() ? '\n\n' + input.value : '');
+  if (next.length > 4000) { $('recipeStatus').textContent = 'Recipe and draft must fit within 4,000 characters.'; return; }
+  input.value = next; resizeComposer(); input.focus(); $('recipeStatus').textContent = 'Added to your draft. Review it before starting.';
+});
+$('saveRecipe').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/recipes/save', {name: $('recipeName').value, instructions: $('chatInput').value});
+    await loadRecipes(`saved:${result.id}`); $('recipeName').value = ''; $('recipeStatus').textContent = 'Recipe saved on this computer.';
+  } catch (err) { $('recipeStatus').textContent = err.message; }
+});
+$('deleteRecipe').addEventListener('click', () => { $('deleteRecipeConfirm').hidden = false; });
+$('cancelDeleteRecipe').addEventListener('click', () => { $('deleteRecipeConfirm').hidden = true; });
+$('confirmDeleteRecipe').addEventListener('click', async () => {
+  const value = $('recipeSelect').value; if (!value.startsWith('saved:')) return;
+  try { await api('/api/recipes/delete', {id: value.slice(6)}); $('deleteRecipeConfirm').hidden = true; await loadRecipes(); $('recipeStatus').textContent = 'Saved recipe deleted.'; }
+  catch (err) { $('recipeStatus').textContent = err.message; }
+});
+function scheduleConversationSearch() {
+  const query = $('conversationSearch').value.trim(), epoch = ++conversationSearchEpoch;
+  clearTimeout(conversationSearchTimer);
+  if (!query) { conversationSearchIds = null; renderConversationList(); return; }
+  if (query.length > 100) { conversationSearchIds = new Set(); renderConversationList(); return; }
+  conversationSearchTimer = setTimeout(async () => {
+    try {
+      const result = await api('/api/conversations/search', {query});
+      if (epoch === conversationSearchEpoch) { conversationSearchIds = new Set(result.ids); renderConversationList(); }
+    } catch (err) { if (epoch === conversationSearchEpoch) $('chatStatus').textContent = `Search unavailable: ${err.message}`; }
+  }, 200);
+}
+$('conversationSearch').addEventListener('input', () => { conversationSearchIds = null; renderConversationList(); scheduleConversationSearch(); });
 $('renameConversation').addEventListener('click', () => {
   const row = conversationList.find(item => item.id === conversationId); if (!row) return;
   $('deleteConversationConfirm').hidden = true; $('renameConversationForm').hidden = false;
@@ -404,7 +592,7 @@ $('saveConversationTitle').addEventListener('click', async () => {
     $('renameConversationForm').hidden = true; conversationList = (await api('/api/conversations')).conversations; renderConversationList();
   } catch (err) { $('chatStatus').textContent = err.message; }
 });
-$('deleteConversation').addEventListener('click', () => { $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = false; });
+$('deleteConversation').addEventListener('click', () => { $('renameConversationForm').hidden = true; $('clearConversationsConfirm').hidden = true; $('deleteConversationConfirm').hidden = false; });
 $('cancelDeleteConversation').addEventListener('click', () => { $('deleteConversationConfirm').hidden = true; });
 $('confirmDeleteConversation').addEventListener('click', async () => {
   const id = conversationId;
@@ -574,8 +762,12 @@ $('targetSelect').addEventListener('change', () => render(current));
 $('taskTargetSelect').addEventListener('change', () => { $('targetSelect').value = $('taskTargetSelect').value; render(current); });
 $('modeChat').addEventListener('click', () => { composerMode = 'chat'; $('composerError').textContent = ''; updateComposer(); });
 $('modeTask').addEventListener('click', () => { composerMode = 'task'; $('composerError').textContent = ''; updateComposer(); });
+function resizeComposer() {
+  const input = $('chatInput'); input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+}
+$('chatInput').addEventListener('input', resizeComposer);
 $('chatInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('chatForm').requestSubmit(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('chatForm').requestSubmit(); }
 });
 $('chatForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -588,17 +780,26 @@ $('chatForm').addEventListener('submit', async e => {
       } else {
         const url = new URL($('quickUrl').value);
         if (url.protocol !== 'https:' || !url.hostname || url.username || url.password) throw new Error('Enter an HTTPS starting page without credentials.');
-        await api('/api/start', {url: url.href, hosts: [url.hostname], model: $('chatModel').value, task, max_steps: 12, control_hints: true});
-        $('url').value = url.href; $('hosts').value = url.hostname; automaticHost = url.hostname;
+        const extraHosts = $('quickHosts').value.split(',').map(host => host.trim()).filter(Boolean).map(host => {
+          if (/[\s\/@:#?]/.test(host)) throw new Error('Enter exact hostnames without URLs, ports, or paths.');
+          const parsed = new URL(`https://${host}`);
+          if (!parsed.hostname || parsed.pathname !== '/' || parsed.search || parsed.hash) throw new Error('Enter exact hostnames only.');
+          return parsed.hostname;
+        });
+        const hosts = [...new Set([url.hostname, ...extraHosts])];
+        if (hosts.length > 10) throw new Error('Choose at most 10 allowed hostnames.');
+        await api('/api/start', {url: url.href, hosts, model: $('chatModel').value, task, max_steps: Number($('quickSteps').value), control_hints: true});
+        $('url').value = url.href; $('hosts').value = hosts.join(', '); $('maxSteps').value = $('quickSteps').value; automaticHost = url.hostname;
         $('model').value = $('chatModel').value; $('task').value = task;
       }
       $('chatInput').value = ''; clearContext(); await pollOnce(); $('taskThread').scrollIntoView({behavior: 'smooth', block: 'start'});
     } else {
       if (!conversationId) throw new Error('Wait for the conversation to load.');
+      scrollRequested = true;
       const id = conversationId, epoch = conversationEpoch, draftText = $('chatInput').value, draftContext = attachedContext;
       await api('/api/conversation/send', {id, model: $('chatModel').value, message: messageWithContext()});
       if (epoch === conversationEpoch && $('chatInput').value === draftText && attachedContext === draftContext) {
-        $('chatInput').value = ''; clearContext();
+        $('chatInput').value = ''; clearContext(); resizeComposer();
       } else {
         const draft = conversationDrafts.get(id);
         if (draft && draft.text === draftText && draft.context === draftContext) conversationDrafts.delete(id);
@@ -679,10 +880,31 @@ $('resume').addEventListener('click', async () => {
   catch (err) { $('error').textContent = err.message; }
 });
 $('export').addEventListener('click', () => {
-  const report = {status: current?.status || 'idle', steps: current?.step || 0, events: current?.events || []};
+  const report = {status: current?.status || 'idle', steps: current?.step || 0, events: current?.events || [], audit: current?.audit || []};
   const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: 'application/json'}));
   const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-activity.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+async function loadMobileSetup() {
+  $('mobileCodePanel').hidden = true; $('mobileCode').textContent = '';
+  if (location.hostname.endsWith('.ts.net')) {
+    $('mobileSetupStatus').textContent = 'Connected through the phone address. Desktop actions still require your approval.';
+    $('mobileControls').hidden = true; return;
+  }
+  try {
+    const state = await api('/api/mobile'); $('mobileControls').hidden = !state.enabled;
+    $('mobileSetupStatus').textContent = state.enabled ? `Phone pairing is enabled for ${state.origin}. Tailscale Serve must be running separately.` : 'Phone pairing is off. Follow the setup steps to enable it.';
+  } catch (_) { $('mobileControls').hidden = true; $('mobileSetupStatus').textContent = 'Phone pairing status is unavailable.'; }
+}
+$('showMobileCode').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/mobile/code', {});
+    $('mobileAddress').textContent = result.origin; $('mobileCode').textContent = result.code; $('mobileCodePanel').hidden = false;
+  } catch (err) { $('mobileSetupStatus').textContent = err.message; }
+});
+$('revokeMobileCode').addEventListener('click', async () => {
+  try { await api('/api/mobile/revoke', {}); $('mobileCode').textContent = ''; $('mobileCodePanel').hidden = true; $('mobileSetupStatus').textContent = 'Phone code revoked. Desktop stop requested; an in-flight action may finish. Show the new code to pair again.'; }
+  catch (err) { $('mobileSetupStatus').textContent = err.message; }
 });
 function showPairing(message = '') {
   pollGeneration++;
@@ -694,7 +916,7 @@ async function connect() {
     await api('/api/state');
     sessionStorage.setItem('agentpilot-token', token);
     $('pairing').hidden = true; $('workbenchHeader').hidden = false; $('workbenchMain').hidden = false; document.body.classList.add('connected'); updateSidebar();
-    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); pollModels(generation);
+    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); pollModels(generation); loadMobileSetup(); loadRecipes().catch(() => { $('recipeStatus').textContent = 'Saved recipes are unavailable.'; });
   } catch (_) {
     sessionStorage.removeItem('agentpilot-token'); token = '';
     showPairing('Enter the current companion code to connect.');
@@ -708,7 +930,7 @@ $('pairForm').addEventListener('submit', async e => {
 });
 $('revoke').addEventListener('click', async () => {
   try {
-    await api('/api/revoke', {}); sessionStorage.removeItem('agentpilot-token'); sessionStorage.removeItem('agentpilot-conversation'); conversationDrafts.clear(); conversationList = []; conversationListKey = ''; conversationId = null; conversationEpoch++; chatCurrent = null; chatPrevious = ''; clearContext(); $('chatInput').value = ''; $('chatMessages').replaceChildren(); $('conversationList').replaceChildren(); token = '';
+    await api('/api/revoke', {}); sessionStorage.removeItem('agentpilot-token'); sessionStorage.removeItem('agentpilot-conversation'); $('mobileCode').textContent = ''; $('mobileCodePanel').hidden = true; conversationDrafts.clear(); conversationList = []; conversationListKey = ''; conversationSearchIds = null; conversationSearchEpoch++; clearTimeout(conversationSearchTimer); conversationId = null; conversationEpoch++; chatCurrent = null; chatPrevious = ''; clearContext(); $('chatInput').value = ''; $('chatMessages').replaceChildren(); $('conversationList').replaceChildren(); token = '';
     showPairing('Access revoked. A new private code is printed in the companion terminal.');
   } catch (err) { $('error').textContent = err.message; }
 });

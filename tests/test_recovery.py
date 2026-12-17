@@ -136,6 +136,10 @@ class RecoveryTests(unittest.TestCase):
             self.wait_for(lambda: session.snapshot()['status'] == 'finished')
             self.assertEqual(execute.call_count, 1)
             self.assertEqual(len(driver.contexts), 1)
+            audit = session.snapshot()['audit']
+            self.assertTrue(any(row['outcome'] == 'executed' for row in audit))
+            self.assertTrue(any(row['outcome'] == 'completion accepted' for row in audit))
+            self.assertTrue(all(set(row) == {'run', 'step', 'action', 'outcome', 'time'} for row in audit))
             session.stop()
             self.wait_for(lambda: session.snapshot()['status'] == 'stopped')
 

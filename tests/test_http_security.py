@@ -4,13 +4,13 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from agentpilot.workbench import Handler, WorkbenchServer
+from agentpilot.workbench import Handler, WorkbenchServer, validate_mobile_origin
 
 
 class HttpSecurityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = WorkbenchServer(("127.0.0.1", 0), Handler)
+        cls.server = WorkbenchServer(("127.0.0.1", 0), Handler, history_path=':memory:')
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 
@@ -62,6 +62,8 @@ class HttpSecurityTests(unittest.TestCase):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         headers = {"Origin": origin, "X-AgentPilot-Token": self.server.token}
         self.assertEqual(self.request("GET", "/api/conversations"), 404)
+        self.assertEqual(self.request("GET", "/api/conversations/backup"), 404)
+        self.assertEqual(self.request("GET", "/api/recipes"), 404)
         self.assertEqual(self.request("GET", "/api/conversations", headers), 200)
         self.assertEqual(self.request("POST", "/api/conversation/create", {"Origin": "https://evil.example", "X-AgentPilot-Token": self.server.token}, '{}'), 403)
         self.assertEqual(self.request("POST", "/api/conversation/create", headers, '{}'), 200)
@@ -78,9 +80,12 @@ class HttpSecurityTests(unittest.TestCase):
     def test_revoke_rotates_token_and_invalidates_old_access(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         old = self.server.token
+        conversation_id = self.server.conversations.initial_id
+        self.server.conversations.store.append(conversation_id, 'user', 'Keep history', 'Keep history')
         with patch('builtins.print'):
             self.assertEqual(self.request("POST", "/api/revoke", {"Origin": origin, "X-AgentPilot-Token": old}, '{}'), 200)
         self.assertNotEqual(old, self.server.token)
+        self.assertTrue(self.server.conversations.store.read(conversation_id)[1])
         self.assertEqual(self.request("GET", "/api/state", {"X-AgentPilot-Token": old}), 404)
         self.assertEqual(self.request("GET", "/api/state", {"X-AgentPilot-Token": self.server.token}), 200)
 
@@ -99,3 +104,40 @@ class HttpSecurityTests(unittest.TestCase):
             response.read(); connection.close()
         finally:
             self.server.website_enabled = False
+
+    def test_mobile_requires_explicit_exact_origin_and_separate_code(self):
+        server = WorkbenchServer(('127.0.0.1', 0), Handler, history_path=':memory:', mobile_origin='https://computer.test-tail.ts.net')
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        def request(method, path, headers, body=None):
+            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse(); result = (response.status, response.read()); connection.close(); return result
+        try:
+            remote = {'Host': 'computer.test-tail.ts.net', 'Origin': 'https://computer.test-tail.ts.net', 'X-AgentPilot-Token': server.mobile_token, 'Tailscale-User-Login': 'test@example.com'}
+            self.assertEqual(request('GET', '/api/state', remote)[0], 200)
+            self.assertEqual(request('POST', '/api/stop', remote, '{}')[0], 200)
+            with patch.object(server.desktop, 'start') as start, patch.object(server.desktop, 'decide') as decide:
+                body = json.dumps({'task': 'Test only', 'model': 'local', 'consent': True})
+                self.assertEqual(request('POST', '/api/desktop/start', remote, body)[0], 200)
+                start.assert_called_once()
+                self.assertEqual(request('POST', '/api/desktop/decision', remote, json.dumps({'approved': True, 'run_id': 1, 'step': 1}))[0], 200)
+                decide.assert_called_once_with(True, 1, 1)
+            self.assertEqual(request('POST', '/api/stop', {**remote, 'Origin': 'https://evil.example'}, '{}')[0], 403)
+            self.assertEqual(request('GET', '/api/state', {**remote, 'Tailscale-User-Login': ''})[0], 403)
+            self.assertEqual(request('GET', '/api/state', {**remote, 'X-AgentPilot-Token': server.token})[0], 404)
+            self.assertEqual(request('POST', '/api/mobile/code', remote, '{}')[0], 400)
+            self.assertEqual(request('GET', '/api/mobile', remote)[0], 404)
+            local = {'Host': f'127.0.0.1:{server.server_port}', 'Origin': f'http://127.0.0.1:{server.server_port}', 'X-AgentPilot-Token': server.token}
+            status, body = request('POST', '/api/mobile/code', local, '{}')
+            self.assertEqual(status, 200); self.assertEqual(json.loads(body)['code'], server.mobile_token)
+            old = server.mobile_token
+            self.assertEqual(request('POST', '/api/mobile/revoke', local, '{}')[0], 200)
+            self.assertNotEqual(old, server.mobile_token)
+            self.assertEqual(request('GET', '/api/state', remote)[0], 404)
+        finally:
+            server.shutdown(); thread.join(); server.server_close()
+
+    def test_mobile_origin_rejects_insecure_and_unrelated_hosts(self):
+        self.assertEqual(validate_mobile_origin('https://computer.test-tail.ts.net/'), 'https://computer.test-tail.ts.net')
+        for value in ('http://computer.test-tail.ts.net', 'https://evil.example', 'https://ts.net', 'https://computer.test-tail.ts.net/path', 'https://user@computer.test-tail.ts.net', 'https://computer.test-tail.ts.net?x=1'):
+            with self.subTest(value=value), self.assertRaises(ValueError): validate_mobile_origin(value)

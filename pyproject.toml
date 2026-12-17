@@ -21,4 +21,4 @@ agentpilot-workbench = "agentpilot.workbench:main"
 include = ["agentpilot*"]
 
 [tool.setuptools.package-data]
-agentpilot = ["web/*.html", "web/*.css", "web/*.js"]
+agentpilot = ["web/*.html", "web/*.css", "web/*.js", "web/vendor/*"]

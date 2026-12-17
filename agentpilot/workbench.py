@@ -5,9 +5,12 @@ import argparse
 import base64
 import errno
 import json
+import re
 import secrets
+import sqlite3
 import tempfile
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .cli import HEIGHT, WIDTH, execute
 from .chat import ChatSession, ChatWorkspace
+from .history import HistoryStore, default_history_path
 from .catalog import search_catalog
 from .controls import resolve_target, visible_controls
 from .downloads import ModelDownload
@@ -25,6 +29,22 @@ from .system_info import system_capacity
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
+
+
+def validate_mobile_origin(value):
+    """Accept only an explicit HTTPS Tailscale device origin, never a URL path."""
+    if value is None: return None
+    if not isinstance(value, str): raise ValueError('Mobile origin must be a Tailscale HTTPS origin.')
+    try:
+        parsed = urlsplit(value)
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise ValueError('Invalid mobile origin.') from exc
+    if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.path not in ('', '/') or parsed.query or parsed.fragment
+            or not hostname or not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+\.ts\.net', hostname)
+            or len(hostname) > 253 or any(len(label) > 63 for label in hostname.split('.')) or (port is not None and not 1 <= port <= 65535)):
+        raise ValueError('Use an HTTPS device origin such as https://computer.your-tailnet.ts.net, with no path or credentials.')
+    return f'https://{hostname}' + (f':{port}' if port not in (None, 443) else '')
 WEBSITE_ORIGIN = "https://agentpilot-prem.premsinghsodha7.chatgpt.site"
 
 
@@ -41,7 +61,7 @@ def repeats_last_execution(proposal, history):
 class Session:
     def __init__(self):
         self.lock = threading.Condition()
-        self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "task": None, "model": None, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
+        self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "task": None, "model": None, "action": None, "controls": [], "screenshot": None, "url": None, "events": [], "audit": []}
         self.answer = None
         self.pending_task = None
         self.resume_requested = False
@@ -60,6 +80,11 @@ class Session:
     def event(self, text):
         with self.lock:
             self.state["events"] = (self.state["events"] + [text])[-30:]
+
+    def audit(self, step, kind, outcome):
+        # Metadata only: no page text, screenshots, target values or URLs.
+        with self.lock:
+            self.state['audit'] = (self.state['audit'] + [{'run': self.run_id, 'step': step, 'action': kind, 'outcome': outcome, 'time': int(time.time())}])[-500:]
 
     def start(self, body):
         url, task = body.get("url", ""), body.get("task", "")
@@ -87,7 +112,7 @@ class Session:
             self.pending_task = None
             self.retry_guidance = ""
             self.run_id += 1
-            self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "task": task.strip(), "model": model, "action": None, "controls": [], "screenshot": None, "url": None, "events": []}
+            self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "task": task.strip(), "model": model, "action": None, "controls": [], "screenshot": None, "url": None, "events": [], "audit": []}
         threading.Thread(target=self.run, args=(url, task, hosts, model, max_steps, control_hints), daemon=True).start()
 
     def decide(self, approved, step, run_id, guidance="", target_id=None):
@@ -282,6 +307,7 @@ class Session:
                             if page.is_closed():
                                 raise RuntimeError("Browser page closed.")
                             pending = proposal
+                            self.audit(step, proposal['action'], 'proposed')
                             with self.lock:
                                 self.answer = None
                                 message = "Review the model's completion claim against the page. Accept it or request more work." if proposal["action"] == "finish" else "Review the exact action and approve or request a revision."
@@ -302,6 +328,7 @@ class Session:
                                     break
                                 approved, guidance, chosen_action = self.answer
                                 if not approved:
+                                    self.audit(step, proposal['action'], 'revision requested')
                                     history.append({"action": proposal, "outcome": "not executed; user requested a different proposal"})
                                     if not guidance:
                                         guidance = "Reconsider the previous action and propose a different next step."
@@ -316,12 +343,14 @@ class Session:
                             if not allowed_url(page.url, hosts):
                                 raise RuntimeError("Page navigated outside the allowlist while waiting for approval.")
                             if page.screenshot(type="png", animations="disabled") != image:
+                                self.audit(step, proposal['action'], 'cancelled: page changed')
                                 self.event("The page changed while waiting for approval; action cancelled and a fresh proposal requested.")
                                 history.append({"action": proposal, "outcome": "not executed; page changed while awaiting approval"})
                                 next_feedback = "The last action was cancelled because the page changed. It was not executed. Reassess the current page and any unfinished work before moving on."
                                 pending = None
                                 continue
                             if proposal["action"] == "finish":
+                                self.audit(step, 'finish', 'completion accepted')
                                 finished_summary = proposal["summary"]
                                 completed_status = "finished"
                                 pending = None
@@ -341,6 +370,7 @@ class Session:
                             page.wait_for_timeout(600)
                             after = page.screenshot(type="png", animations="disabled")
                             history.append({"action": proposal, "outcome": "executed", "visual_change": after != image})
+                            self.audit(step, proposal['action'], 'executed')
                             self.event(f"Step {step}: approved {proposal['action']} executed.")
                             pending = None
                             attempted = False
@@ -357,6 +387,7 @@ class Session:
                         if pending is not None:
                             outcome = "unknown; browser closed during execution; verify before retrying" if uncertain else "not executed; browser closed before execution"
                             history.append({"action": pending, "outcome": outcome})
+                            self.audit(step, pending['action'], 'outcome unknown' if uncertain else 'not executed')
                         self.event("Browser connection lost during an action; outcome unknown." if uncertain else "Browser connection lost; no pending action was executed.")
                     finally:
                         if context is not None:
@@ -381,17 +412,29 @@ class Session:
             self.update(status="error", message=f"Session stopped: {exc}", action=None, screenshot=None, controls=[])
 
 class WorkbenchServer(ThreadingHTTPServer):
-    def __init__(self, address, handler, website_enabled=False, desktop_enabled=False):
+    def __init__(self, address, handler, website_enabled=False, desktop_enabled=False, history_path=None, mobile_origin=None):
+        mobile_origin = validate_mobile_origin(mobile_origin)
         super().__init__(address, handler)
         self.token = secrets.token_urlsafe(32)
         self.website_enabled = website_enabled
+        self.mobile_origin = mobile_origin
+        self.mobile_token = secrets.token_urlsafe(32) if self.mobile_origin else None
         self.session = Session()
         self.chat = ChatSession()
-        self.conversations = ChatWorkspace(self.chat)
+        try:
+            self.conversations = ChatWorkspace(self.chat, HistoryStore(default_history_path() if history_path is None else history_path))
+        except Exception:
+            super().server_close()
+            raise
         self.download = ModelDownload()
         self.desktop = DesktopSession(enabled=desktop_enabled)
         self.mode_lock = threading.Lock()
         self.auth_lock = threading.Lock()
+
+    def server_close(self):
+        super().server_close()
+        self.conversations.stop_all()
+        self.conversations.store.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -400,7 +443,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def valid_host(self):
+        host = self.headers.get("Host")
+        # Serve strips spoofed identity headers and supplies one for normal
+        # tailnet users. Funnel does not, so never accept its requests here.
+        return host == f"127.0.0.1:{self.server.server_port}" or (self.server.mobile_origin is not None and host == urlsplit(self.server.mobile_origin).netloc and bool(self.headers.get('Tailscale-User-Login', '').strip()))
+
+    def local_host(self):
         return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+    def authorized(self):
+        expected = self.server.token if self.local_host() else self.server.mobile_token
+        return bool(expected) and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), expected)
 
     def send(self, status, content, content_type="application/json; charset=utf-8"):
         data = content if isinstance(content, bytes) else json.dumps(content).encode()
@@ -419,32 +472,41 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send(403, {"error": "Invalid host"}); return
         path = urlsplit(self.path).path
-        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
+        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
         if path in assets:
             name, mime = assets[path]
             self.send(200, (WEB / name).read_bytes(), mime); return
-        if path == "/api/state" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/mobile" and self.local_host() and self.authorized():
+            self.send(200, {"enabled": bool(self.server.mobile_origin), "origin": self.server.mobile_origin}); return
+        if path == "/api/state" and self.authorized():
             state = self.server.session.snapshot()
             state["run_id"] = self.server.session.run_id
             self.send(200, state); return
-        if path == "/api/chat" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/chat" and self.authorized():
             self.send(200, self.server.chat.snapshot()); return
-        if path == "/api/conversations" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/conversations" and self.authorized():
             self.send(200, {"conversations": self.server.conversations.list()}); return
-        if path == "/api/conversation" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/recipes" and self.authorized():
+            self.send(200, {"recipes": self.server.conversations.store.recipes()}); return
+        if path == "/api/conversations/backup" and self.authorized():
+            self.send(200, self.server.conversations.store.backup()); return
+        if path == "/api/conversation" and self.authorized():
             try:
-                conversation_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
-                self.send(200, self.server.conversations.get(conversation_id).snapshot())
+                query = parse_qs(urlsplit(self.path).query)
+                conversation_id = query.get("id", [""])[0]
+                revision = query.get("revision", [""])[0]
+                since = int(revision) if revision.isascii() and revision.isdigit() and len(revision) < 20 else None
+                self.send(200, self.server.conversations.get(conversation_id).snapshot(since))
             except ValueError as exc:
                 self.send(400, {"error": str(exc)})
             return
-        if path == "/api/system" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/system" and self.authorized():
             self.send(200, system_capacity()); return
-        if path == "/api/download" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/download" and self.authorized():
             self.send(200, self.server.download.snapshot()); return
-        if path == "/api/desktop" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/desktop" and self.authorized():
             self.send(200, self.server.desktop.snapshot()); return
-        if path == "/api/catalog" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/catalog" and self.authorized():
             try:
                 self.send(200, {"models": search_catalog(parse_qs(urlsplit(self.path).query).get("search", [""])[0])})
             except ValueError as exc:
@@ -452,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self.send(503, {"error": str(exc)})
             return
-        if path == "/api/models" and secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        if path == "/api/models" and self.authorized():
             try:
                 self.send(200, {"models": downloaded_models()})
             except RuntimeError:
@@ -467,17 +529,18 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_post()
 
     def handle_post(self):
-        origin = f"http://127.0.0.1:{self.server.server_port}"
-        if not self.valid_host() or self.headers.get("Origin") != origin or not secrets.compare_digest(self.headers.get("X-AgentPilot-Token", ""), self.server.token):
+        origin = f"http://127.0.0.1:{self.server.server_port}" if self.local_host() else self.server.mobile_origin
+        if not self.valid_host() or self.headers.get("Origin") != origin or not self.authorized():
             self.send(403, {"error": "Unauthorized request"}); return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= MAX_BODY:
+            path = urlsplit(self.path).path
+            limit = 10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY
+            if not 0 < length <= limit:
                 raise ValueError("Invalid request size.")
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError("Request body must be an object.")
-            path = urlsplit(self.path).path
             result = {"ok": True}
             if path == "/api/start":
                 with self.server.mode_lock:
@@ -519,17 +582,41 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.conversations.get(body.get("id")).stop_response()
             elif path == "/api/conversation/rename":
                 self.server.conversations.rename(body.get("id"), body.get("title"))
+            elif path == "/api/conversation/fork":
+                result["id"] = self.server.conversations.fork(body.get("id"), body.get("through"))
             elif path == "/api/conversation/delete":
                 result["id"] = self.server.conversations.delete(body.get("id"))
+                self.server.chat = self.server.conversations.get(result["id"])
+            elif path == "/api/conversations/clear":
+                self.server.conversations.clear_all()
+                result["id"] = self.server.conversations.initial_id
+                self.server.chat = self.server.conversations.get(result["id"])
+            elif path == "/api/conversations/restore":
+                result.update(self.server.conversations.store.restore(body))
+            elif path == "/api/conversations/search":
+                result['ids'] = self.server.conversations.store.search(body.get('query'))
+            elif path == "/api/recipes/save":
+                result["id"] = self.server.conversations.store.save_recipe(body.get("name"), body.get("instructions"))
+            elif path == "/api/recipes/delete":
+                self.server.conversations.store.delete_recipe(body.get("id"))
             elif path == "/api/download/start":
                 self.server.download.start(body.get("model"))
             elif path == "/api/download/cancel":
                 self.server.download.cancel()
+            elif path == "/api/mobile/code":
+                if not self.local_host() or not self.server.mobile_origin: raise ValueError('Phone pairing is not enabled on this local companion.')
+                result["code"] = self.server.mobile_token
+                result["origin"] = self.server.mobile_origin
+            elif path == "/api/mobile/revoke":
+                if not self.local_host() or not self.server.mobile_origin: raise ValueError('Phone pairing is not enabled on this local companion.')
+                self.server.mobile_token = secrets.token_urlsafe(32)
+                self.server.desktop.stop()
             elif path == "/api/revoke":
                 self.server.session.stop()
-                self.server.chat.clear()
-                self.server.conversations.clear_all()
+                self.server.conversations.stop_all()
                 self.server.download.cancel()
+                self.server.desktop.stop()
+                if self.server.mobile_origin: self.server.mobile_token = secrets.token_urlsafe(32)
                 self.server.token = secrets.token_urlsafe(32)
                 print(f"New private local URL: http://127.0.0.1:{self.server.server_port}/#{self.server.token}", flush=True)
             elif path == "/api/resume":
@@ -541,6 +628,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, result)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self.send(400, {"error": str(exc)})
+        except (sqlite3.Error, OSError):
+            self.send(503, {"error": "Local conversation history could not be saved. Check disk space and permissions."})
 
 
 def main():
@@ -549,19 +638,29 @@ def main():
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--website", action="store_true", help="Allow the official website to embed this workbench; share the private token only inside the local companion frame")
     parser.add_argument("--desktop", action="store_true", help="Enable explicitly approved macOS desktop actions (requires OS permissions)")
+    parser.add_argument("--mobile-origin", help="Opt in to a specific HTTPS Tailscale device origin; use Tailscale Serve, never Funnel")
     args = parser.parse_args()
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535.")
+    try:
+        mobile_origin = validate_mobile_origin(args.mobile_origin)
+    except ValueError as exc:
+        parser.error(str(exc))
     default_website_port = args.website and args.port is None
     port = args.port if args.port is not None else (8765 if args.website else 0)
+    def create_server(port_number):
+        try:
+            return WorkbenchServer(("127.0.0.1", port_number), Handler, website_enabled=args.website, desktop_enabled=args.desktop, **({"mobile_origin": mobile_origin} if mobile_origin else {}))
+        except RuntimeError as exc:
+            parser.exit(2, f"{exc}\n")
     try:
-        server = WorkbenchServer(("127.0.0.1", port), Handler, website_enabled=args.website, desktop_enabled=args.desktop)
+        server = create_server(port)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
         if not default_website_port:
             parser.exit(2, f"Port {port} is already in use. Choose another port with --port, or omit it in website mode to select a free port automatically.\n")
-        server = WorkbenchServer(("127.0.0.1", 0), Handler, website_enabled=args.website, desktop_enabled=args.desktop)
+        server = create_server(0)
         print(f"Port 8765 is in use; starting a separate companion on port {server.server_port}.", flush=True)
     url = f"http://127.0.0.1:{server.server_port}/#{server.token}"
     print(f"Open this private local URL: {url}", flush=True)
@@ -571,6 +670,8 @@ def main():
             website_url += f"?port={server.server_port}"
         print(f"Open the website: {website_url}", flush=True)
         print("Website pairing enabled. Paste the code after # into the local companion frame. Restart or revoke to end access.", flush=True)
+    if mobile_origin:
+        print(f"Phone pairing is enabled for {mobile_origin}. Configure private Tailscale Serve separately; do not use Funnel. Show the phone code in the local Desktop control view.", flush=True)
     if not args.no_open:
         webbrowser.open(website_url if args.website else url)
     try:
