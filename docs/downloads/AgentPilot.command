@@ -23,9 +23,7 @@ else
   printf 'Companion is installed. Starting without reinstalling dependencies.\n'
 fi
 printf '\nStarting AgentPilot. Keep this window open. Paste the private code after # into the companion frame on the website.\nStart Ollama separately if it is not running.\n'
-port="${AGENTPILOT_PORT:-8765}"
-if [ "${AGENTPILOT_NO_OPEN:-0}" = 1 ]; then
-  "$venv/bin/agentpilot-workbench" --website --port "$port" --no-open
-else
-  "$venv/bin/agentpilot-workbench" --website --port "$port"
-fi
+args=(--website)
+if [ -n "${AGENTPILOT_PORT:-}" ]; then args+=(--port "$AGENTPILOT_PORT"); fi
+if [ "${AGENTPILOT_NO_OPEN:-0}" = 1 ]; then args+=(--no-open); fi
+"$venv/bin/agentpilot-workbench" "${args[@]}"

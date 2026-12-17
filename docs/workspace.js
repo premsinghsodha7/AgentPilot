@@ -62,11 +62,13 @@ $('downloadLauncher').addEventListener('click', async event => {
   }
 });
 $('copySetup').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('setupCommands').textContent); $('copySetup').textContent = 'Copied'; setTimeout(() => $('copySetup').textContent = 'Copy setup commands', 2000); } catch (_) { $('copySetup').textContent = 'Select and copy the commands'; } });
+const requestedPort = new URLSearchParams(location.search).get('port');
+if (requestedPort && /^[0-9]{1,5}$/.test(requestedPort) && Number(requestedPort) >= 1 && Number(requestedPort) <= 65535) $('port').value = requestedPort;
 let expectedOrigin = '', timer = null;
 function stopLooking() { if (timer !== null) clearInterval(timer); timer = null; }
 function findCompanion() {
   const port = Number($('port').value);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) { $('connectionStatus').textContent = 'Enter a port from 1024 to 65535.'; return; }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { $('connectionStatus').textContent = 'Enter a port from 1 to 65535.'; return; }
   stopLooking(); expectedOrigin = `http://127.0.0.1:${port}`;
   $('connectionStatus').textContent = 'Looking for the companion. Start it and allow local-network access if asked.';
   const probe = () => { $('companion').src = expectedOrigin + '/'; };

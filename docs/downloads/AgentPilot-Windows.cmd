@@ -5,8 +5,6 @@ set "AP_ROOT=%LOCALAPPDATA%\AgentPilot"
 if defined AGENTPILOT_HOME set "AP_ROOT=%AGENTPILOT_HOME%"
 set "AP_VENV=%AP_ROOT%\companion-venv"
 set "AP_MARKER=%AP_ROOT%\companion-version"
-set "AP_PORT=8765"
-if defined AGENTPILOT_PORT set "AP_PORT=%AGENTPILOT_PORT%"
 echo.
 echo AgentPilot companion
 py -3 -c "import sys; sys.exit(not sys.version_info >= (3,10))" >nul 2>&1
@@ -34,11 +32,19 @@ if errorlevel 1 goto failed
 :start
 echo Starting AgentPilot. Keep this window open and enter the private code after # into the website companion frame.
 echo Start Ollama separately if it is not running.
+if defined AGENTPILOT_PORT goto customport
 if "%AGENTPILOT_NO_OPEN%"=="1" goto noopen
-"%AP_VENV%\Scripts\agentpilot-workbench.exe" --website --port "%AP_PORT%"
+"%AP_VENV%\Scripts\agentpilot-workbench.exe" --website
 goto end
 :noopen
-"%AP_VENV%\Scripts\agentpilot-workbench.exe" --website --port "%AP_PORT%" --no-open
+"%AP_VENV%\Scripts\agentpilot-workbench.exe" --website --no-open
+goto end
+:customport
+if "%AGENTPILOT_NO_OPEN%"=="1" goto customnoopen
+"%AP_VENV%\Scripts\agentpilot-workbench.exe" --website --port "%AGENTPILOT_PORT%"
+goto end
+:customnoopen
+"%AP_VENV%\Scripts\agentpilot-workbench.exe" --website --port "%AGENTPILOT_PORT%" --no-open
 goto end
 :missingpython
 echo Install Python 3.10 or newer from https://www.python.org/downloads/ and open this launcher again.
