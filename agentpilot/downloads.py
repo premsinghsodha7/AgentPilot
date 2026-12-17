@@ -70,7 +70,7 @@ class ModelDownload:
                         raise RuntimeError('Ollama ended the stream without reporting success.')
                     with self.lock:
                         if not self.cancelled:
-                            self.state.update(status='finished', message='Model downloaded. Refresh installed models to use it.')
+                            self.state.update(status='finished', message='Model downloaded. Your local model list is updating.')
                             return
             with self.lock:
                 self.state.update(status='cancelled', message='Download stream stopped. Ollama may retain partial files.')

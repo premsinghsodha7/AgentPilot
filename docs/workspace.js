@@ -1,7 +1,7 @@
 const setup = {
-  mac: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall --no-cache-dir https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
-  linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall --no-cache-dir https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
-  windows: `py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall --no-cache-dir https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`
+  mac: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/9566734126337195aef1657ceef016db3e4c42da.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
+  linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/9566734126337195aef1657ceef016db3e4c42da.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
+  windows: `py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/9566734126337195aef1657ceef016db3e4c42da.zip\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`
 };
 const platforms = {
   mac: ['downloads/AgentPilot-macOS.zip', 'Download macOS launcher', 'Unzip the download, then open AgentPilot.command.'],
@@ -16,6 +16,50 @@ function platform(name) {
 }
 for (const id of ['mac','windows','linux']) $(id).addEventListener('click', () => platform(id));
 platform(/Windows/i.test(navigator.userAgent) ? 'windows' : /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent) ? 'linux' : 'mac');
+let launcherBusy = false;
+$('downloadLauncher').addEventListener('click', async event => {
+  event.preventDefault();
+  if (launcherBusy) return;
+  launcherBusy = true;
+  const original = $('downloadLauncher').textContent, url = $('downloadLauncher').href;
+  const filename = new URL(url).pathname.split('/').pop();
+  const feedback = $('launcherFeedback'), progress = $('launcherProgress'), status = $('launcherStatus');
+  feedback.hidden = false; $('launcherFallback').hidden = true; $('launcherFallback').href = url;
+  progress.hidden = false; progress.removeAttribute('value');
+  status.textContent = 'Preparing your download…'; $('downloadLauncher').textContent = 'Preparing…';
+  $('downloadLauncher').setAttribute('aria-disabled', 'true');
+  for (const id of ['mac', 'windows', 'linux']) $(id).disabled = true;
+  try {
+    const response = await fetch(url, {cache: 'no-store'});
+    if (!response.ok) throw new Error(`Download returned ${response.status}`);
+    const length = Number(response.headers.get('content-length'));
+    if (length > 2_000_000) throw new Error('Unexpected launcher file size');
+    const chunks = []; let loaded = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      while (true) {
+        const {done, value} = await reader.read(); if (done) break;
+        loaded += value.byteLength;
+        if (loaded > 2_000_000) { await reader.cancel(); throw new Error('Unexpected launcher file size'); }
+        chunks.push(value);
+        if (Number.isFinite(length) && length > 0) { progress.max = length; progress.value = loaded; }
+        status.textContent = `Preparing launcher: ${(loaded / 1024).toFixed(1)} KB received${length > 0 ? ` of ${(length / 1024).toFixed(1)} KB` : ''}.`;
+      }
+    } else {
+      const value = await response.arrayBuffer(); if (value.byteLength > 2_000_000) throw new Error('Unexpected launcher file size'); chunks.push(value);
+    }
+    const blobUrl = URL.createObjectURL(new Blob(chunks, {type: response.headers.get('content-type') || 'application/octet-stream'}));
+    status.textContent = 'Launcher ready. If your browser asks where to save, choose a location and select Save. Then open the file.';
+    progress.hidden = true; $('launcherFallback').hidden = false;
+    const link = document.createElement('a'); link.href = blobUrl; link.download = filename; document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  } catch (error) {
+    progress.hidden = true; status.textContent = `Could not prepare the launcher: ${error.message}. Try the direct download link.`; $('launcherFallback').hidden = false;
+  } finally {
+    launcherBusy = false; $('downloadLauncher').textContent = original; $('downloadLauncher').removeAttribute('aria-disabled');
+    for (const id of ['mac', 'windows', 'linux']) $(id).disabled = false;
+  }
+});
 $('copySetup').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('setupCommands').textContent); $('copySetup').textContent = 'Copied'; setTimeout(() => $('copySetup').textContent = 'Copy setup commands', 2000); } catch (_) { $('copySetup').textContent = 'Select and copy the commands'; } });
 let expectedOrigin = '', timer = null;
 function stopLooking() { if (timer !== null) clearInterval(timer); timer = null; }
