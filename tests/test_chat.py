@@ -1,12 +1,22 @@
 import threading
 import time
+import tempfile
+import os
+import sqlite3
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from agentpilot.chat import ChatSession, ChatWorkspace
+from agentpilot.history import HistoryStore
 
 
 class ChatTests(unittest.TestCase):
+    def workspace(self):
+        workspace = ChatWorkspace()
+        self.addCleanup(workspace.store.close)
+        return workspace
+
     def wait_for(self, predicate):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -54,7 +64,7 @@ class ChatTests(unittest.TestCase):
         self.assertIn('offline', chat.snapshot()['message'])
 
     def test_conversations_remain_isolated_when_reply_finishes_after_switch(self):
-        workspace = ChatWorkspace()
+        workspace = self.workspace()
         first, second = workspace.initial_id, workspace.create()
         started, release = threading.Event(), threading.Event()
         def respond(model, messages):
@@ -73,7 +83,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(workspace.get(second).snapshot()['messages'][-1]['content'], 'Second answer')
 
     def test_delete_discards_pending_reply_and_reset_clears_every_session(self):
-        workspace = ChatWorkspace()
+        workspace = self.workspace()
         first, second = workspace.initial_id, workspace.create()
         old, started, release = workspace.get(first), threading.Event(), threading.Event()
         def respond(*_args):
@@ -89,17 +99,17 @@ class ChatTests(unittest.TestCase):
         with self.assertRaises(ValueError): workspace.get(second)
         self.assertEqual(len(workspace.list()), 1)
 
-    def test_conversation_limit_and_title_validation(self):
-        workspace = ChatWorkspace()
+    def test_many_conversations_and_title_validation(self):
+        workspace = self.workspace()
         workspace.rename(workspace.initial_id, '  My project  ')
         self.assertEqual(workspace.list()[0]['title'], 'My project')
         for title in ('', 'x' * 81, None):
             with self.assertRaises(ValueError): workspace.rename(workspace.initial_id, title)
-        for _ in range(workspace.MAX_CONVERSATIONS - 1): workspace.create()
-        with self.assertRaises(ValueError): workspace.create()
+        for _ in range(25): workspace.create()
+        self.assertEqual(len(workspace.list()), 26)
 
     def test_history_retention_and_model_context_are_bounded(self):
-        workspace = ChatWorkspace()
+        workspace = self.workspace()
         chat, calls = workspace.get(workspace.initial_id), []
         def respond(_model, messages):
             calls.append(messages)
@@ -108,9 +118,122 @@ class ChatTests(unittest.TestCase):
             for index in range(27):
                 chat.send('local', f'Question {index}')
                 self.wait_for(lambda: chat.snapshot()['status'] == 'idle')
-        self.assertEqual(len(chat.snapshot()['messages']), 50)
+        self.assertEqual(len(chat.snapshot()['messages']), 54)
         self.assertLessEqual(len(calls[-1]), 19)
         self.assertEqual(workspace.list()[0]['title'], 'Question 0')
+
+    def test_history_survives_restart_and_delete_is_durable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'history.sqlite3'
+            store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            first, second = workspace.initial_id, workspace.create()
+            with patch('agentpilot.chat.chat_text', return_value='Persisted answer'):
+                workspace.get(first).send('local', 'Persisted question')
+                self.wait_for(lambda: len(workspace.get(first).snapshot()['messages']) == 2)
+            workspace.rename(first, 'Saved project')
+            store.close()
+            reopened = HistoryStore(path); restored = ChatWorkspace(store=reopened)
+            self.assertEqual(restored.get(first).snapshot()['messages'][-1]['content'], 'Persisted answer')
+            self.assertTrue(any(row['title'] == 'Saved project' for row in restored.list()))
+            restored.delete(first); reopened.close()
+            reopened = HistoryStore(path); restored = ChatWorkspace(store=reopened)
+            with self.assertRaises(ValueError): restored.get(first)
+            self.assertEqual(restored.list()[0]['id'], second)
+            restored.clear_all(); reopened.close()
+            reopened = HistoryStore(path); restored = ChatWorkspace(store=reopened)
+            self.assertEqual(len(restored.list()), 1)
+            self.assertEqual(restored.get(restored.initial_id).snapshot()['messages'], [])
+            reopened.close()
+
+    def test_history_refuses_two_companions_using_same_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'history.sqlite3'
+            first = HistoryStore(path)
+            try:
+                with self.assertRaisesRegex(RuntimeError, 'already using'):
+                    HistoryStore(path)
+            finally:
+                first.close()
+
+    def test_history_file_is_private_and_corruption_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'history.sqlite3'
+            store = HistoryStore(path); store.close()
+            if os.name != 'nt': self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            corrupted = b'not a sqlite database'
+            path.write_bytes(corrupted)
+            with self.assertRaisesRegex(RuntimeError, 'not reset'): HistoryStore(path)
+            self.assertEqual(path.read_bytes(), corrupted)
+
+    def test_branch_copies_only_the_requested_prefix_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'history.sqlite3'
+            store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            original = workspace.initial_id
+            with patch('agentpilot.chat.chat_text', side_effect=['First answer', 'Second answer']):
+                workspace.get(original).send('local', 'First question')
+                self.wait_for(lambda: len(workspace.get(original).snapshot()['messages']) == 2)
+                workspace.get(original).send('local', 'Second question')
+                self.wait_for(lambda: len(workspace.get(original).snapshot()['messages']) == 4)
+            branch = workspace.fork(original, 1)
+            self.assertEqual(len(workspace.get(branch).snapshot()['messages']), 2)
+            with self.assertRaises(ValueError): workspace.fork(original, 100)
+            store.close(); store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            self.assertEqual(workspace.get(branch).snapshot()['messages'][-1]['content'], 'First answer')
+            self.assertEqual(len(workspace.get(original).snapshot()['messages']), 4)
+            store.close()
+
+    def test_backup_restore_merges_and_validates_before_writing(self):
+        workspace = self.workspace()
+        recipe_id = workspace.store.save_recipe('Research', 'Summarize the page')
+        self.assertTrue(recipe_id)
+        with patch('agentpilot.chat.chat_text', return_value='Answer'):
+            workspace.get(workspace.initial_id).send('local', 'Question')
+            self.wait_for(lambda: len(workspace.get(workspace.initial_id).snapshot()['messages']) == 2)
+        backup = workspace.store.backup()
+        counts = workspace.store.restore(backup)
+        self.assertEqual(counts, {'conversations': 1, 'recipes': 1})
+        self.assertEqual(len(workspace.store.recipes()), 2)
+        self.assertEqual(len(workspace.list()), 2)
+        invalid = {'format': 'agentpilot-history', 'version': 1, 'conversations': backup['conversations'] + [{'messages': [{'role': 'system', 'content': 'bad'}]}], 'recipes': []}
+        with self.assertRaises(ValueError): workspace.store.restore(invalid)
+        self.assertEqual(len(workspace.list()), 2)
+        workspace.clear_all()
+        self.assertEqual(len(workspace.store.recipes()), 2)
+
+    def test_search_matches_titles_and_message_text(self):
+        workspace = self.workspace(); first = workspace.initial_id; second = workspace.create()
+        workspace.rename(second, 'Project Atlas')
+        workspace.store.append(first, 'user', 'Find the 100% result', 'Question')
+        workspace.store.append(first, 'assistant', 'A rare quasar result')
+        self.assertEqual(workspace.store.search('QUASAR'), [first])
+        self.assertEqual(workspace.store.search('atlas'), [second])
+        self.assertEqual(workspace.store.search('100%'), [first])
+        self.assertEqual(workspace.store.search('does not exist'), [])
+
+    def test_unchanged_snapshot_avoids_retransmitting_history(self):
+        chat = ChatSession()
+        self.assertTrue(chat.snapshot(since=0)['unchanged'])
+        with patch('agentpilot.chat.chat_text', return_value='Answer'):
+            chat.send('local', 'Question')
+            self.wait_for(lambda: chat.snapshot()['status'] == 'idle')
+        current = chat.snapshot()
+        self.assertEqual(chat.snapshot(since=current['revision']), {'unchanged': True, 'revision': current['revision']})
+        self.assertEqual(len(chat.snapshot(since=0)['messages']), 2)
+
+    def test_failed_answer_save_is_visible_and_cannot_be_silently_followed(self):
+        workspace = self.workspace(); chat = workspace.get(workspace.initial_id)
+        append = workspace.store.append
+        def fail_answer(conversation_id, role, content, first_prompt=''):
+            if role == 'assistant': raise sqlite3.OperationalError('disk full')
+            return append(conversation_id, role, content, first_prompt)
+        with patch.object(workspace.store, 'append', side_effect=fail_answer), patch('agentpilot.chat.chat_text', return_value='Unsaved answer'):
+            chat.send('local', 'Question')
+            self.wait_for(lambda: chat.snapshot()['status'] == 'error')
+        self.assertEqual(chat.snapshot()['messages'][-1]['content'], 'Unsaved answer')
+        self.assertIn('Could not save', chat.snapshot()['message'])
+        with self.assertRaisesRegex(ValueError, 'not saved'): chat.send('local', 'Follow up')
+        self.assertEqual(len(workspace.store.read(workspace.initial_id)[1]), 1)
 
     def test_stop_discards_only_pending_reply_and_retry_does_not_duplicate_prompt(self):
         chat, started, release, calls = ChatSession(), threading.Event(), threading.Event(), []

@@ -1,25 +1,37 @@
-"""Ephemeral, loopback-only local model chat state."""
+"""Loopback-only local model chat state and locally stored history."""
 from __future__ import annotations
 
 import threading
-import secrets
+import sqlite3
 
 from .model import chat_text
+from .history import HistoryStore
 
 
 class ChatSession:
-    def __init__(self):
+    def __init__(self, store=None, conversation_id=None):
         self.lock = threading.Lock()
         self.messages = []
         self.status = 'idle'
         self.message = 'Ready to chat with a local model.'
         self.busy = False
         self.generation = 0
+        self.revision = 0
         self.first_prompt = ''
+        self.unsaved_response = False
+        self.store, self.conversation_id = store, conversation_id
+        if store is not None:
+            self.first_prompt, self.messages = store.read(conversation_id)
 
-    def snapshot(self):
+    def bind(self, store, conversation_id):
+        self.store, self.conversation_id = store, conversation_id
+        self.first_prompt, self.messages = store.read(conversation_id)
+
+    def snapshot(self, since=None):
         with self.lock:
-            return {'status': self.status, 'message': self.message, 'messages': list(self.messages), 'first_prompt': self.first_prompt}
+            if type(since) is int and since == self.revision:
+                return {'unchanged': True, 'revision': self.revision}
+            return {'status': self.status, 'message': self.message, 'messages': list(self.messages), 'first_prompt': self.first_prompt, 'revision': self.revision}
 
     def send(self, model, text):
         if not isinstance(model, str) or not 1 <= len(model.strip()) <= 100:
@@ -29,9 +41,13 @@ class ChatSession:
         with self.lock:
             if self.busy:
                 raise ValueError('A local chat request is already running.')
-            if not self.first_prompt:
-                self.first_prompt = ' '.join(text.split())[:60]
-            self.messages = self.messages[-48:] + [{'role': 'user', 'content': text.strip()}]
+            if self.unsaved_response:
+                raise ValueError('The previous answer is not saved. Copy it or export this chat as Markdown before continuing elsewhere.')
+            prompt = ' '.join(text.split())[:60]
+            if self.store is not None:
+                self.store.append(self.conversation_id, 'user', text.strip(), prompt)
+            if not self.first_prompt: self.first_prompt = prompt
+            self.messages.append({'role': 'user', 'content': text.strip()})
             messages, generation = self._begin()
         threading.Thread(target=self.run, args=(model.strip(), messages, generation), daemon=True).start()
 
@@ -39,6 +55,7 @@ class ChatSession:
         """Prepare a model request while holding the session lock."""
         self.status, self.message, self.busy = 'thinking', 'The local model is responding.', True
         self.generation += 1
+        self.revision += 1
         messages, remaining = [], 20_000
         for row in reversed(self.messages[-19:]):
             if len(row['content']) > remaining:
@@ -64,6 +81,7 @@ class ChatSession:
             if not self.busy or self.status != 'thinking':
                 raise ValueError('There is no active response to stop.')
             self.generation += 1
+            self.revision += 1
             self.status = 'discarding'
             self.message = 'Response stopped. Waiting for the local model request to finish; its result will be discarded.'
 
@@ -73,6 +91,7 @@ class ChatSession:
         except Exception as exc:
             with self.lock:
                 self.busy = False
+                self.revision += 1
                 if generation == self.generation:
                     self.status, self.message = 'error', str(exc)[:300]
                 else:
@@ -80,17 +99,26 @@ class ChatSession:
             return
         with self.lock:
             self.busy = False
+            self.revision += 1
             if generation == self.generation:
                 self.messages.append({'role': 'assistant', 'content': reply})
-                self.status, self.message = 'idle', 'Ready to chat with a local model.'
+                try:
+                    if self.store is not None: self.store.append(self.conversation_id, 'assistant', reply)
+                    self.status, self.message = 'idle', 'Ready to chat with a local model.'
+                except (sqlite3.Error, OSError, ValueError):
+                    self.unsaved_response = True
+                    self.status, self.message = 'error', 'Could not save this answer locally. Copy it or export this chat as Markdown before closing the companion.'
             else:
                 self.status, self.message = 'idle', 'Response stopped. You can retry.' if self.messages else 'Chat cleared.'
 
-    def clear(self):
+    def clear(self, persist=True):
         with self.lock:
+            if persist and self.store is not None: self.store.clear_messages(self.conversation_id)
             self.generation += 1
+            self.revision += 1
             self.messages = []
             self.first_prompt = ''
+            self.unsaved_response = False
             if self.busy:
                 self.status, self.message = 'discarding', 'Chat cleared. Waiting for the previous model request to finish.'
             else:
@@ -98,63 +126,77 @@ class ChatSession:
 
 
 class ChatWorkspace:
-    """Bounded, in-memory conversations; IDs always select a specific session."""
-    MAX_CONVERSATIONS = 20
+    """Persistent conversations; IDs always select a specific session."""
 
-    def __init__(self, initial=None):
+    def __init__(self, initial=None, store=None):
         self.lock = threading.Lock()
         self.sessions = {}
-        self.initial_id = self._create(initial or ChatSession())
-
-    def _create(self, session):
-        conversation_id = secrets.token_urlsafe(16)
-        self.sessions[conversation_id] = {'session': session, 'title': None}
-        return conversation_id
+        self.store = store or HistoryStore(':memory:')
+        rows = self.store.list()
+        self.initial_id = rows[0]['id'] if rows else self.store.create()
+        session = initial or ChatSession()
+        session.bind(self.store, self.initial_id)
+        self.sessions[self.initial_id] = session
 
     def create(self):
         with self.lock:
-            if len(self.sessions) >= self.MAX_CONVERSATIONS:
-                raise ValueError('Conversation limit reached. Delete a conversation first.')
-            return self._create(ChatSession())
+            conversation_id = self.store.create()
+            self.sessions[conversation_id] = ChatSession(self.store, conversation_id)
+            return conversation_id
 
     def get(self, conversation_id):
         with self.lock:
-            row = self.sessions.get(conversation_id) if isinstance(conversation_id, str) else None
-            if row is None:
-                raise ValueError('Conversation not found.')
-            return row['session']
+            if not isinstance(conversation_id, str): raise ValueError('Conversation not found.')
+            if conversation_id not in self.sessions:
+                self.sessions[conversation_id] = ChatSession(self.store, conversation_id)
+            return self.sessions[conversation_id]
 
     def list(self):
         with self.lock:
-            result = []
-            for conversation_id, row in reversed(list(self.sessions.items())):
-                snapshot = row['session'].snapshot()
-                title = row['title'] or snapshot['first_prompt'] or 'New conversation'
-                result.append({'id': conversation_id, 'title': title, 'status': snapshot['status']})
+            result = self.store.list()
+            for row in result:
+                session = self.sessions.get(row['id'])
+                if session:
+                    with session.lock: row['status'] = session.status
+                else: row['status'] = 'idle'
             return result
 
     def rename(self, conversation_id, title):
         if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
             raise ValueError('Enter a title of up to 80 characters.')
         with self.lock:
-            row = self.sessions.get(conversation_id) if isinstance(conversation_id, str) else None
-            if row is None:
-                raise ValueError('Conversation not found.')
-            row['title'] = ' '.join(title.split())
+            if not isinstance(conversation_id, str): raise ValueError('Conversation not found.')
+            self.store.rename(conversation_id, ' '.join(title.split()))
+
+    def fork(self, conversation_id, through):
+        if not isinstance(conversation_id, str) or type(through) is not int or not 0 <= through <= 2_147_483_646:
+            raise ValueError('Choose a message to branch from.')
+        with self.lock:
+            return self.store.fork(conversation_id, through)
 
     def delete(self, conversation_id):
         with self.lock:
-            row = self.sessions.pop(conversation_id, None) if isinstance(conversation_id, str) else None
-            if row is None:
-                raise ValueError('Conversation not found.')
-            row['session'].clear()
-            if not self.sessions:
-                self._create(ChatSession())
-            return next(reversed(self.sessions))
+            if not isinstance(conversation_id, str): raise ValueError('Conversation not found.')
+            self.store.delete(conversation_id)
+            session = self.sessions.pop(conversation_id, None)
+            if session: session.clear(persist=False)
+            rows = self.store.list()
+            if not rows:
+                conversation_id = self.store.create()
+                self.sessions[conversation_id] = ChatSession(self.store, conversation_id)
+                return conversation_id
+            return rows[0]['id']
 
     def clear_all(self):
         with self.lock:
-            for row in self.sessions.values():
-                row['session'].clear()
+            self.store.clear()
+            for session in self.sessions.values(): session.clear(persist=False)
             self.sessions.clear()
-            self.initial_id = self._create(ChatSession())
+            self.initial_id = self.store.create()
+            self.sessions[self.initial_id] = ChatSession(self.store, self.initial_id)
+
+    def stop_all(self):
+        with self.lock:
+            for session in self.sessions.values():
+                try: session.stop_response()
+                except ValueError: pass  # The request may have just finished.
