@@ -1,0 +1,47 @@
+name: Windows launcher smoke
+on:
+  push:
+  pull_request:
+jobs:
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and restart the companion
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AGENTPILOT_HOME = Join-Path $env:RUNNER_TEMP 'agentpilot-launch-check'
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'agentpilot-browser-check'
+          $env:AGENTPILOT_PORT = '18765'
+          $env:AGENTPILOT_NO_OPEN = '1'
+          $launcher = Join-Path $env:GITHUB_WORKSPACE 'docs\downloads\AgentPilot-Windows.cmd'
+          function Test-Start([string] $name) {
+            $out = Join-Path $env:RUNNER_TEMP "$name.out"
+            $err = Join-Path $env:RUNNER_TEMP "$name.err"
+            $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/d', '/c', ('"' + $launcher + '"')) -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            try {
+              $ready = $false
+              for ($n = 0; $n -lt 120; $n++) {
+                Start-Sleep -Seconds 2
+                if ($proc.HasExited) { break }
+                try {
+                  $response = Invoke-WebRequest -Uri 'http://127.0.0.1:18765/' -UseBasicParsing -TimeoutSec 2
+                  if ($response.StatusCode -eq 200) { $ready = $true; break }
+                } catch { }
+              }
+              if (-not $ready) { throw "Companion did not start ($name)." }
+              if ($name -eq 'second' -and -not (Select-String -Path $out -Pattern 'without reinstalling' -Quiet)) { throw 'Restart repeated installation.' }
+            } finally {
+              if (Test-Path $out) { Get-Content $out | ForEach-Object { $_ -replace '#[A-Za-z0-9_-]+', '#[redacted]' } }
+              if (Test-Path $err) { Get-Content $err }
+              if (-not $proc.HasExited) { & taskkill.exe /PID $proc.Id /T /F | Out-Null }
+            }
+          }
+          Test-Start 'first'
+          Start-Sleep -Seconds 2
+          Test-Start 'second'

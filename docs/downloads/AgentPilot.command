@@ -1,16 +1,31 @@
 #!/bin/bash
 # AgentPilot launcher: review at https://github.com/premsinghsodha7/AgentPilot
 set -e
-printf '\nAgentPilot companion setup\n\nThis installs AgentPilot, Playwright and Chromium into your user account.\nPython 3.10+ and Ollama are required. Network access and disk space are needed.\nEach run fetches and reinstalls the current public AgentPilot main branch and Python packages.\n\nPress Return to continue, or close this window to cancel. '
-read -r answer
+release='9566734126337195aef1657ceef016db3e4c42da'
+root="${AGENTPILOT_HOME:-$HOME/.agentpilot}"
+venv="$root/companion-venv"
+marker="$root/companion-version"
+printf '\nAgentPilot companion\n\n'
 if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys; sys.exit(sys.version_info < (3,10))'; then
-  printf '\nInstall Python 3.10 or newer from https://www.python.org/downloads/ and run this again.\n'
-  read -r -p 'Press Return to close. ' answer
+  printf 'Python 3.10+ is needed. Install it from https://www.python.org/downloads/ and open this launcher again.\n'
   exit 1
 fi
-venv="$HOME/.agentpilot/companion-venv"
-python3 -m venv "$venv"
-"$venv/bin/python" -m pip install --upgrade --force-reinstall --no-cache-dir 'https://github.com/premsinghsodha7/AgentPilot/archive/refs/heads/main.zip'
-"$venv/bin/python" -m playwright install --no-shell chromium
-printf '\nStarting AgentPilot. Keep this window open. Copy the private code after # into the companion frame on the website.\n'
-"$venv/bin/agentpilot-workbench" --website
+mkdir -p "$root"
+if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "$release" ] || [ ! -x "$venv/bin/agentpilot-workbench" ] || ! "$venv/bin/python" -c 'import agentpilot, playwright' 2>/dev/null; then
+  printf 'First-time setup: preparing the companion environment...\n'
+  python3 -m venv "$venv"
+  printf '\nInstalling AgentPilot and its Python dependencies. This can take a few minutes...\n'
+  "$venv/bin/python" -m pip install --upgrade --force-reinstall "https://github.com/premsinghsodha7/AgentPilot/archive/$release.zip"
+  printf '\nInstalling the browser used for supervised tasks...\n'
+  "$venv/bin/python" -m playwright install --no-shell chromium
+  printf '%s\n' "$release" > "$marker"
+else
+  printf 'Companion is installed. Starting without reinstalling dependencies.\n'
+fi
+printf '\nStarting AgentPilot. Keep this window open. Paste the private code after # into the companion frame on the website.\nStart Ollama separately if it is not running.\n'
+port="${AGENTPILOT_PORT:-8765}"
+if [ "${AGENTPILOT_NO_OPEN:-0}" = 1 ]; then
+  "$venv/bin/agentpilot-workbench" --website --port "$port" --no-open
+else
+  "$venv/bin/agentpilot-workbench" --website --port "$port"
+fi

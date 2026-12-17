@@ -247,10 +247,19 @@ async function pollDownload(generation) {
     const busy = ['starting', 'downloading', 'cancelling'].includes(state.status);
     $('downloadStart').disabled = busy; $('downloadCancel').disabled = !['starting', 'downloading'].includes(state.status);
     const progress = state.total ? ` · current layer ${Math.min(100, Math.round(state.completed / state.total * 100))}%` : '';
+    for (const id of ['downloadProgress', 'getStartedProgress']) {
+      const bar = $(id); bar.hidden = !busy;
+      if (state.total > 0) { bar.max = state.total; bar.value = Math.min(state.completed, state.total); }
+      else bar.removeAttribute('value');
+    }
     $('downloadStatus').textContent = `${state.message}${progress}`;
     $('getStartedStatus').textContent = state.status === 'idle' ? '' : `${state.message}${progress}`;
     $('getStartedDownload').disabled = busy; $('getStartedStop').hidden = !['starting', 'downloading'].includes(state.status);
-    if (state.status === 'finished' && lastDownloadStatus && lastDownloadStatus !== 'finished') models();
+    if (state.status === 'finished' && lastDownloadStatus && lastDownloadStatus !== 'finished') {
+      await models();
+      const name = state.model.includes(':') ? state.model : `${state.model}:latest`;
+      if (!$('chatModel').disabled && Array.from($('chatModel').options).some(option => option.value === name)) $('chatModel').value = name;
+    }
     lastDownloadStatus = state.status;
   } catch (err) { $('downloadStatus').textContent = err.message; }
   setTimeout(() => pollDownload(generation), 1300);
