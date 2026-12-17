@@ -79,7 +79,15 @@ def main():
                     break
                 screenshot = page.screenshot(type="png", animations="disabled")
                 try:
-                    action = validate_action(propose(args.ollama, args.model, args.task, screenshot, history), hosts, WIDTH, HEIGHT)
+                    feedback = ""
+                    for attempt in range(3):
+                        try:
+                            action = validate_action(propose(args.ollama, args.model, args.task, screenshot, history, feedback=feedback), hosts, WIDTH, HEIGHT)
+                            break
+                        except ValueError as exc:
+                            if attempt == 2:
+                                raise
+                            feedback = f"The previous proposal was rejected: {exc}. Return a corrected action."
                 except (ValueError, RuntimeError) as exc:
                     audit.record("proposal_rejected", step, outcome="invalid_or_model_error")
                     print(f"Stopped: {exc}", file=sys.stderr)
@@ -98,9 +106,15 @@ def main():
                     print("Stopped by user.")
                     break
                 try:
+                    if page.screenshot(type="png", animations="disabled") != screenshot:
+                        history.append({"action": action, "outcome": "not executed; page changed while awaiting approval"})
+                        audit.record("action_cancelled", step, action["action"], "page_changed")
+                        print("Page changed; requesting a fresh proposal.")
+                        continue
                     execute(page, action)
                     page.wait_for_timeout(600)
-                    history.append({"action": action["action"], "outcome": "executed"})
+                    after = page.screenshot(type="png", animations="disabled")
+                    history.append({"action": action, "outcome": "executed", "visual_change": after != screenshot})
                     audit.record("action_executed", step, action["action"], "executed")
                 except PlaywrightError as exc:
                     audit.record("action_failed", step, action["action"], "browser_error")

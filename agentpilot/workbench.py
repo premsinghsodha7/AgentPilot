@@ -64,11 +64,13 @@ class Session:
             self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "action": None, "screenshot": None, "url": None, "events": []}
         threading.Thread(target=self.run, args=(url, task, hosts, model), daemon=True).start()
 
-    def decide(self, approved, step, run_id):
+    def decide(self, approved, step, run_id, guidance=""):
+        if not isinstance(guidance, str) or len(guidance) > 500:
+            raise ValueError("Guidance must be text of at most 500 characters.")
         with self.lock:
             if self.state["status"] != "approval" or self.state["step"] != step or self.run_id != run_id or self.answer is not None:
                 raise ValueError("This proposal is no longer pending.")
-            self.answer = approved
+            self.answer = (approved, guidance.strip())
             self.lock.notify_all()
 
     def stop(self):
@@ -83,6 +85,7 @@ class Session:
         try:
             from playwright.sync_api import sync_playwright
             history = []
+            guidance = ""
             with tempfile.TemporaryDirectory(prefix="agentpilot-") as profile, sync_playwright() as playwright:
                 context = playwright.chromium.launch_persistent_context(profile, headless=False, viewport={"width": WIDTH, "height": HEIGHT}, accept_downloads=False, service_workers="block")
                 try:
@@ -104,7 +107,8 @@ class Session:
                             raise RuntimeError("Browser closed or navigated outside the allowlist.")
                         image = page.screenshot(type="png", animations="disabled")
                         self.update(status="thinking", message="The local model is inspecting the page.", step=step, screenshot=base64.b64encode(image).decode(), url=page.url, action=None)
-                        feedback = ""
+                        feedback = f"The user declined the previous proposal and says: {guidance}" if guidance else ""
+                        guidance = ""
                         for attempt in range(3):
                             try:
                                 proposal = validate_action(propose("http://127.0.0.1:11434", model, task, image, history, feedback=feedback), hosts, WIDTH, HEIGHT)
@@ -125,17 +129,27 @@ class Session:
                             self.state.update(status="approval", message="Review the exact action and approve or stop.", action=proposal)
                             while self.answer is None and not self.cancelled:
                                 self.lock.wait()
-                            if self.cancelled or not self.answer:
+                            if self.cancelled:
                                 break
+                            approved, guidance = self.answer
+                            if not approved:
+                                history.append({"action": proposal, "outcome": "not executed; user requested a different proposal"})
+                                if not guidance:
+                                    guidance = "Reconsider the previous action and propose a different next step."
+                                self.state.update(status="thinking", message="Requesting a revised proposal.", action=None)
+                                self.event(f"Step {step}: proposal declined; requesting a revision.")
+                                continue
                             self.state.update(status="executing", message="Executing the approved action.", action=None)
                         if page.url != url and not allowed_url(page.url, hosts):
                             raise RuntimeError("Page navigated outside the allowlist while waiting for approval.")
                         if page.screenshot(type="png", animations="disabled") != image:
                             self.event("The page changed while waiting for approval; action cancelled and a fresh proposal requested.")
+                            history.append({"action": proposal, "outcome": "not executed; page changed while awaiting approval"})
                             continue
                         execute(page, proposal)
                         page.wait_for_timeout(600)
-                        history.append({"action": proposal["action"], "outcome": "executed"})
+                        after = page.screenshot(type="png", animations="disabled")
+                        history.append({"action": proposal, "outcome": "executed", "visual_change": after != image})
                         self.event(f"Step {step}: approved {proposal['action']} executed.")
                     self.update(status="stopped", message="Session stopped. The temporary browser has closed.", action=None, screenshot=None)
                 finally:
@@ -209,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/decision":
                 if type(body.get("approved")) is not bool or type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid decision.")
-                self.server.session.decide(body["approved"], body["step"], body["run_id"])
+                self.server.session.decide(body["approved"], body["step"], body["run_id"], body.get("guidance", ""))
             elif path == "/api/stop":
                 self.server.session.stop()
             else:
