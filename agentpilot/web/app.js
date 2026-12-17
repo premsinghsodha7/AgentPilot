@@ -10,8 +10,58 @@ let pollGeneration = 0;
 let lastDownloadStatus = '';
 let modelAvailability = 'checking', modelsRunning = false;
 let desktopCurrent = null;
-let composerMode = 'chat', taskEventsKey = '', taskViewKey = '';
+let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', dismissedTaskRun = null;
 const runningStates = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'stopping'];
+
+const viewIds = ['conversation', 'browser-workspace', 'model-library', 'desktop-workspace'];
+const mobileLayout = () => matchMedia('(max-width: 800px)').matches;
+function updateSidebar() {
+  const open = mobileLayout() ? document.body.classList.contains('sidebar-open') : !document.body.classList.contains('sidebar-collapsed');
+  $('sidebarToggle').setAttribute('aria-expanded', String(open));
+  $('workspaceSidebar').inert = !open;
+  $('sidebarScrim').hidden = !mobileLayout() || !open;
+}
+function closeSidebar() {
+  if ($('workspaceSidebar').contains(document.activeElement)) $('sidebarToggle').focus();
+  if (mobileLayout()) document.body.classList.remove('sidebar-open');
+  else document.body.classList.add('sidebar-collapsed');
+  updateSidebar();
+}
+$('sidebarToggle').addEventListener('click', () => {
+  if (mobileLayout()) document.body.classList.toggle('sidebar-open');
+  else document.body.classList.toggle('sidebar-collapsed');
+  updateSidebar();
+});
+$('sidebarClose').addEventListener('click', closeSidebar);
+$('sidebarScrim').addEventListener('click', closeSidebar);
+window.addEventListener('resize', updateSidebar);
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && mobileLayout()) closeSidebar(); });
+function showView(id) {
+  if (!viewIds.includes(id)) id = 'conversation';
+  for (const view of viewIds) $(view).hidden = view !== id;
+  document.body.dataset.view = id;
+  document.querySelectorAll('.side-nav a[data-view]').forEach(link => {
+    const selected = link.dataset.view === id;
+    link.classList.toggle('side-active', selected);
+    if (selected) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  });
+  if (mobileLayout()) closeSidebar();
+}
+window.addEventListener('hashchange', () => showView(location.hash.slice(1)));
+document.querySelectorAll('a[href^="#"]').forEach(link => link.addEventListener('click', () => {
+  const id = link.getAttribute('href').slice(1);
+  if (viewIds.includes(id)) showView(id);
+}));
+function hasVisibleTask(state) {
+  return Boolean(state?.task && !(dismissedTaskRun === state.run_id && ['stopped', 'error'].includes(state.status)));
+}
+function syncConversationPresence() {
+  $('conversation').classList.toggle('has-content', Boolean(hasVisibleTask(current) || chatCurrent?.messages?.length));
+}
+function dismissFinishedTask() {
+  if (current?.task && ['stopped', 'error'].includes(current.status)) { dismissedTaskRun = current.run_id; render(current); }
+}
+showView(location.hash.slice(1)); updateSidebar();
 
 function updateComposer() {
   const followup = ['finished', 'limit_reached'].includes(current?.status);
@@ -57,7 +107,7 @@ async function api(path, data) {
 }
 
 function render(s) {
-  current = s;
+  current = s; syncConversationPresence();
   const active = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'finished', 'limit_reached', 'stopping'].includes(s.status);
   const canTarget = s.status === 'approval' && (['click', 'type'].includes(s.action?.action) || (s.action?.action === 'press' && 'x' in s.action)) && s.controls?.length;
   const key = canTarget ? `${s.run_id}:${s.step}` : '';
@@ -111,9 +161,10 @@ function render(s) {
     }));
     previous = eventsKey;
   }
-  $('taskThread').hidden = !s.task;
-  $('chatMessages').classList.toggle('has-task', !!s.task);
-  if (s.task) {
+  const visibleTask = hasVisibleTask(s);
+  $('taskThread').hidden = !visibleTask;
+  $('chatMessages').classList.toggle('has-task', visibleTask);
+  if (visibleTask) {
     $('taskRequest').textContent = s.task;
     $('taskState').textContent = s.status.replaceAll('_', ' ').toUpperCase();
     $('taskStep').textContent = `${s.model || 'Local model'} · ${s.step ? `step ${s.step} of ${s.max_steps}` : 'browser task'}`;
@@ -152,7 +203,7 @@ async function poll(generation) {
   setTimeout(() => poll(generation), 1300);
 }
 function renderChat(state) {
-  chatCurrent = state;
+  chatCurrent = state; syncConversationPresence();
   $('chatMessages').classList.toggle('is-empty', !state.messages.length);
   const busy = ['thinking', 'discarding'].includes(state.status);
   $('chatStatus').textContent = state.message;
@@ -370,9 +421,18 @@ $('chatForm').addEventListener('submit', async e => {
     }
   } catch (err) { $('composerError').textContent = err.message; }
 });
-$('chatClear').addEventListener('click', async () => {
-  try { await api('/api/chat/clear', {}); renderChat(await api('/api/chat')); }
-  catch (err) { $('chatStatus').textContent = err.message; }
+$('chatClear').addEventListener('click', () => {
+  if (chatCurrent?.messages?.length || ['thinking', 'discarding'].includes(chatCurrent?.status)) {
+    $('newChatConfirm').hidden = false; return;
+  }
+  dismissFinishedTask(); composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); $('chatInput').focus();
+});
+$('cancelNewChat').addEventListener('click', () => { $('newChatConfirm').hidden = true; });
+$('confirmNewChat').addEventListener('click', async () => {
+  try {
+    await api('/api/chat/clear', {}); renderChat(await api('/api/chat')); $('newChatConfirm').hidden = true;
+    dismissFinishedTask(); composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); $('chatInput').focus();
+  } catch (err) { $('chatStatus').textContent = err.message; }
 });
 $('chatToTask').addEventListener('click', () => {
   const message = [...(chatCurrent?.messages || [])].reverse().find(row => row.role === 'user');
@@ -438,14 +498,14 @@ $('export').addEventListener('click', () => {
 });
 function showPairing(message = '') {
   pollGeneration++;
-  $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false;
+  $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false; document.body.classList.remove('connected');
   $('pairStatus').textContent = message;
 }
 async function connect() {
   try {
     await api('/api/state');
     sessionStorage.setItem('agentpilot-token', token);
-    $('pairing').hidden = true; $('workbenchHeader').hidden = false; $('workbenchMain').hidden = false;
+    $('pairing').hidden = true; $('workbenchHeader').hidden = false; $('workbenchMain').hidden = false; document.body.classList.add('connected'); updateSidebar();
     const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); pollModels(generation);
   } catch (_) {
     sessionStorage.removeItem('agentpilot-token'); token = '';
