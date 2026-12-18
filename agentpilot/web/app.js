@@ -1190,8 +1190,16 @@ $('taskResume').addEventListener('click', async () => {
 });
 let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0, ocrUiEpoch = 0, ocrKey = '', currentOcr = null;
 let windowCaptureEpoch = 0, windowCaptureStream = null;
+let nativeListEpoch = 0, nativeListTimer = null, nativeCapturePending = false;
 let pixelDiffBefore = null, pixelDiffAfter = null, ocrReadings = {};
+function clearNativeWindowList(resetConsent = true) {
+  nativeListEpoch++; clearTimeout(nativeListTimer); nativeListTimer = null;
+  const option = document.createElement('option'); option.value = ''; option.textContent = 'List windows first'; $('nativeWindow').replaceChildren(option);
+  $('nativeCapture').disabled = true; $('nativeCaptureConsent').checked = false;
+  if (resetConsent) $('nativeListConsent').checked = false;
+}
 function discardSnapshotView() {
+  clearNativeWindowList(); nativeCapturePending = false; $('nativeWindowStatus').textContent = 'Window titles are listed only after consent.';
   windowCaptureEpoch++;
   if (windowCaptureStream) windowCaptureStream.getTracks().forEach(track => track.stop());
   windowCaptureStream = null; $('windowCaptureConsent').checked = false; $('captureWindow').disabled = false;
@@ -1266,8 +1274,12 @@ function renderSnapshots(state) {
     if (state.ocr && state.images?.[state.ocr.slot]) ocrReadings[state.ocr.slot] = state.ocr;
     renderOcr(state.ocr, state.images);
   }
-  $('ocrStart').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
-  $('ocrCompare').disabled = !ocrReadings.before || !ocrReadings.after || ['ocr', 'thinking', 'capturing'].includes(state.status);
+  $('ocrStart').disabled = ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status) || snapshotCaptureTimer !== null;
+  $('ocrCompare').disabled = !ocrReadings.before || !ocrReadings.after || ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status);
+  if (nativeCapturePending) {
+    $('nativeWindowStatus').textContent = state.message;
+    if (state.status !== 'window-capturing') nativeCapturePending = false;
+  }
   if (state.status === 'ocr') $('ocrStatus').textContent = 'Recognizing text locally with Tesseract…';
   else if (state.status === 'error' && !state.ocr) $('ocrStatus').textContent = state.message;
   for (const slot of ['before', 'after']) {
@@ -1278,7 +1290,7 @@ function renderSnapshots(state) {
   }
   $('snapshotAnswer').hidden = !state.answer;
   $('snapshotAnswer').textContent = state.answer || '';
-  $('askSnapshot').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
+  $('askSnapshot').disabled = ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status) || snapshotCaptureTimer !== null;
 }
 $('compareSnapshotPixels').addEventListener('click', async () => {
   const epoch = ++pixelDiffEpoch, before = pixelDiffBefore, after = pixelDiffAfter;
@@ -1307,7 +1319,7 @@ async function refreshSnapshots() {
   const epoch = snapshotUiEpoch;
   try {
     const state = await api('/api/snapshots'); if (epoch !== snapshotUiEpoch) return; renderSnapshots(state);
-    if (['ocr', 'thinking', 'capturing'].includes(state.status)) snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
+    if (['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status)) snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
   } catch (err) { $('snapshotStatus').textContent = err.message; }
 }
 function scheduleSnapshot(slot) {
@@ -1332,11 +1344,35 @@ $('clearSnapshots').addEventListener('click', async () => {
 $('askSnapshot').addEventListener('click', async () => {
   if (!$('snapshotConsent').checked) { $('snapshotStatus').textContent = 'Confirm the snapshot consent first.'; return; }
   snapshotUiEpoch++; clearTimeout(snapshotPollTimer);
-  try { await api('/api/snapshots/ask', {model: $('snapshotModel').value, question: $('snapshotQuestion').value, mode: $('snapshotMode').value}); await refreshSnapshots(); }
+  try { await api('/api/snapshots/ask', {model: $('snapshotModel').value, question: $('snapshotQuestion').value, mode: $('snapshotMode').value, consent: true}); await refreshSnapshots(); }
   catch (err) { $('snapshotStatus').textContent = err.message; }
 });
 $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
 window.addEventListener('pagehide', discardSnapshotView);
+$('nativeList').addEventListener('click', async () => {
+  if (!$('nativeListConsent').checked) { $('nativeWindowStatus').textContent = 'Confirm window-title access first.'; return; }
+  clearNativeWindowList(false); const epoch = nativeListEpoch; $('nativeList').disabled = true;
+  try {
+    const result = await api('/api/snapshots/native-windows/list', {consent: true});
+    if (epoch !== nativeListEpoch || !$('nativeListConsent').checked) return;
+    const options = result.windows.map(item => { const option = document.createElement('option'); option.value = item.id; option.textContent = `${item.owner} · ${item.title} (${item.width} × ${item.height})`; return option; });
+    if (options.length) { const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a window'; $('nativeWindow').replaceChildren(placeholder, ...options); }
+    $('nativeWindowStatus').textContent = options.length ? `${options.length} windows listed. Select one and approve capture; the list expires in one minute.` : 'No eligible visible windows found.';
+    nativeListTimer = setTimeout(() => { if (epoch === nativeListEpoch) { clearNativeWindowList(); $('nativeWindowStatus').textContent = 'Window list expired. List windows again.'; } }, 60000);
+  } catch (err) { if (epoch === nativeListEpoch) $('nativeWindowStatus').textContent = err.message; }
+  finally { $('nativeList').disabled = false; }
+});
+$('nativeListConsent').addEventListener('change', () => { if (!$('nativeListConsent').checked) { clearNativeWindowList(); $('nativeWindowStatus').textContent = 'Clearing the window list…'; api('/api/snapshots/native-windows/clear', {}).then(() => { $('nativeWindowStatus').textContent = 'Window list cleared.'; }).catch(() => { $('nativeWindowStatus').textContent = 'Local list cleared. The companion list expires within one minute.'; }); } });
+for (const id of ['nativeWindow', 'nativeSlot']) $(id).addEventListener('change', () => { $('nativeCaptureConsent').checked = false; $('nativeCapture').disabled = !$('nativeWindow').value; });
+$('nativeCapture').addEventListener('click', async () => {
+  if (!$('nativeCaptureConsent').checked || !$('nativeWindow').value) { $('nativeWindowStatus').textContent = 'Select a window and approve its capture first.'; return; }
+  const id = $('nativeWindow').value, slot = $('nativeSlot').value, epoch = nativeListEpoch; $('nativeCapture').disabled = true;
+  try {
+    await api('/api/snapshots/native-windows/capture', {id, slot, consent: true});
+    if (epoch !== nativeListEpoch) return;
+    clearNativeWindowList(); nativeCapturePending = true; snapshotUiEpoch++; clearTimeout(snapshotPollTimer); await refreshSnapshots();
+  } catch (err) { if (epoch === nativeListEpoch) { $('nativeWindowStatus').textContent = err.message; $('nativeCapture').disabled = false; } }
+});
 $('captureWindow').addEventListener('click', async () => {
   if (!$('windowCaptureConsent').checked) { $('windowCaptureStatus').textContent = 'Confirm that you want to select a window first.'; return; }
   const epoch = ++windowCaptureEpoch, slot = $('windowCaptureSlot').value;

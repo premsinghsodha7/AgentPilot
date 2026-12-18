@@ -32,6 +32,10 @@ class HttpSecurityTests(unittest.TestCase):
             recognize.assert_not_called()
             self.assertEqual(self.request('POST', '/api/snapshots/ocr', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
             recognize.assert_called_once_with('before', True)
+        with patch('agentpilot.vision.ask_snapshots') as ask:
+            payload = json.dumps({'model': 'local', 'question': 'Describe', 'mode': 'before', 'consent': False})
+            self.assertEqual(self.request('POST', '/api/snapshots/ask', {'Origin': origin, 'X-AgentPilot-Token': token}, payload), 400)
+            ask.assert_not_called()
         with patch.object(self.server.snapshots, 'prepare_window', return_value={'id': 'plan'}) as prepare:
             self.assertEqual(self.request('POST', '/api/snapshots/window/prepare', {'Origin': origin}, body), 403)
             self.assertEqual(self.request('POST', '/api/snapshots/window/prepare', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
@@ -44,6 +48,16 @@ class HttpSecurityTests(unittest.TestCase):
             upload.assert_not_called()
             self.assertEqual(self.request('POST', '/api/snapshots/window/import', {'Origin': origin, 'X-AgentPilot-Token': token}, payload), 200)
             upload.assert_called_once_with('plan', 'abc')
+        with patch.object(self.server.snapshots, 'list_native_windows', return_value=[]) as listing:
+            self.assertEqual(self.request('POST', '/api/snapshots/native-windows/list', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/snapshots/native-windows/list', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            listing.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/native-windows/list', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+        with patch.object(self.server.snapshots, 'capture_native_window') as capture_window:
+            payload = json.dumps({'id': 'window', 'slot': 'before', 'consent': True})
+            self.assertEqual(self.request('POST', '/api/snapshots/native-windows/capture', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, payload), 403)
+            capture_window.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/native-windows/capture', {'Origin': origin, 'X-AgentPilot-Token': token}, payload), 200)
 
     def test_checkout_requires_token_and_matching_origin(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'
@@ -250,6 +264,8 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(request('POST', '/api/snapshots/ocr', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('POST', '/api/snapshots/window/prepare', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('POST', '/api/snapshots/window/import', remote, json.dumps({'id': 'plan', 'image': 'abc'}))[0], 400)
+            self.assertEqual(request('POST', '/api/snapshots/native-windows/list', remote, json.dumps({'consent': True}))[0], 400)
+            self.assertEqual(request('POST', '/api/snapshots/native-windows/capture', remote, json.dumps({'id': 'x', 'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('GET', '/api/checkout', remote)[0], 404)
             self.assertEqual(request('GET', '/api/speech', remote)[0], 404)
             self.assertEqual(request('GET', '/api/voice', remote)[0], 404)

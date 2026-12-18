@@ -38,7 +38,8 @@ class SnapshotTests(unittest.TestCase):
             session.capture('before', True); session.capture('after', True)
             self.assertEqual(set(session.snapshot()['images']), {'before', 'after'})
             with patch('agentpilot.vision.ask_snapshots', return_value='Different') as ask:
-                session.ask('local', 'Compare', 'compare')
+                with self.assertRaises(ValueError): session.ask('local', 'Compare', 'compare', False)
+                session.ask('local', 'Compare', 'compare', True)
                 deadline = time.monotonic() + 3
                 while session.snapshot()['status'] == 'thinking' and time.monotonic() < deadline: time.sleep(.01)
                 self.assertEqual(session.snapshot()['answer'], 'Different')
@@ -50,7 +51,7 @@ class SnapshotTests(unittest.TestCase):
         started, release, finished = threading.Event(), threading.Event(), threading.Event()
         def slow(*_): started.set(); release.wait(2); finished.set(); return 'stale answer'
         with patch('agentpilot.vision.ask_snapshots', side_effect=slow):
-            session.ask('local', 'Question', 'before'); self.assertTrue(started.wait(1))
+            session.ask('local', 'Question', 'before', True); self.assertTrue(started.wait(1))
             session.clear(); release.set()
             self.assertTrue(finished.wait(1))
         self.assertEqual(session.snapshot()['answer'], '')

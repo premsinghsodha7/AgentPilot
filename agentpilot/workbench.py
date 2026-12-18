@@ -658,9 +658,18 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/snapshots/window/import":
                 if not self.local_host(): raise ValueError('Window snapshots are available only on this computer.')
                 self.server.snapshots.import_window(body.get('id'), body.get('image'))
+            elif path == "/api/snapshots/native-windows/list":
+                if not self.local_host(): raise ValueError('Window selection is available only on this computer.')
+                result['windows'] = self.server.snapshots.list_native_windows(body.get('consent'))
+            elif path == "/api/snapshots/native-windows/clear":
+                if not self.local_host(): raise ValueError('Window selection is available only on this computer.')
+                self.server.snapshots.clear_native_windows()
+            elif path == "/api/snapshots/native-windows/capture":
+                if not self.local_host(): raise ValueError('Window selection is available only on this computer.')
+                self.server.snapshots.capture_native_window(body.get('id'), body.get('slot'), body.get('consent'))
             elif path == "/api/snapshots/ask":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
-                self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'))
+                self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'), body.get('consent'))
             elif path == "/api/snapshots/ocr":
                 if not self.local_host(): raise ValueError('OCR is available only on this computer.')
                 self.server.snapshots.recognize(body.get('slot'), body.get('consent'))
