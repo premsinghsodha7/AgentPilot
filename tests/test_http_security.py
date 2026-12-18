@@ -9,6 +9,9 @@ from agentpilot.workbench import Handler, WorkbenchServer, validate_mobile_origi
 
 
 class HttpSecurityTests(unittest.TestCase):
+    def test_pixel_difference_script_is_served(self):
+        self.assertEqual(self.request('GET', '/pixel-diff.js'), 200)
+
     def test_snapshots_require_token_origin_and_local_host(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'
         token = self.server.token

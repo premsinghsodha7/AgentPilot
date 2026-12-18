@@ -1188,9 +1188,25 @@ $('taskResume').addEventListener('click', async () => {
   try { await api('/api/resume', {step: current.step, run_id: current.run_id, guidance: current.status === 'model_error' ? $('taskRetryGuidance').value : ''}); $('taskRetryGuidance').value = ''; await pollOnce(); }
   catch (err) { $('taskError').textContent = err.message; }
 });
-let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0;
+let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0;
+let pixelDiffBefore = null, pixelDiffAfter = null;
+function discardSnapshotView() {
+  snapshotUiEpoch++; pixelDiffEpoch++; clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
+  pixelDiffBefore = null; pixelDiffAfter = null;
+  for (const slot of ['before', 'after']) { $(`${slot}Preview`).hidden = true; $(`${slot}Image`).removeAttribute('src'); }
+  $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
+  $('compareSnapshotPixels').disabled = true; $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
+  $('snapshotAnswer').hidden = true; $('snapshotAnswer').textContent = '';
+}
 function renderSnapshots(state) {
   $('snapshotStatus').textContent = state.message;
+  const before = state.images?.before || null, after = state.images?.after || null;
+  if (before !== pixelDiffBefore || after !== pixelDiffAfter) {
+    pixelDiffEpoch++; pixelDiffBefore = before; pixelDiffAfter = after;
+    $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
+    $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
+  }
+  $('compareSnapshotPixels').disabled = !before || !after;
   for (const slot of ['before', 'after']) {
     const data = state.images?.[slot];
     $(`${slot}Preview`).hidden = !data;
@@ -1201,6 +1217,29 @@ function renderSnapshots(state) {
   $('snapshotAnswer').textContent = state.answer || '';
   $('askSnapshot').disabled = state.status === 'thinking' || state.status === 'capturing' || snapshotCaptureTimer !== null;
 }
+$('compareSnapshotPixels').addEventListener('click', async () => {
+  const epoch = ++pixelDiffEpoch, before = pixelDiffBefore, after = pixelDiffAfter;
+  if (!before || !after) return;
+  $('compareSnapshotPixels').disabled = true; $('pixelDiffCanvas').hidden = true;
+  $('pixelDiffStatus').textContent = 'Comparing images locally in this browser…';
+  try {
+    const loadImage = async (data) => { const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode(); return image; };
+    const [first, second] = await Promise.all([loadImage(before), loadImage(after)]);
+    if (epoch !== pixelDiffEpoch) return;
+    if (!first.naturalWidth || first.naturalWidth !== second.naturalWidth || first.naturalHeight !== second.naturalHeight) throw new Error('Snapshots must have identical dimensions.');
+    const scale = Math.min(1, 640 / Math.max(first.naturalWidth, first.naturalHeight));
+    const width = Math.max(1, Math.round(first.naturalWidth * scale)), height = Math.max(1, Math.round(first.naturalHeight * scale));
+    const canvas = $('pixelDiffCanvas'); canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    ctx.drawImage(first, 0, 0, width, height); const a = ctx.getImageData(0, 0, width, height).data;
+    ctx.drawImage(second, 0, 0, width, height); const b = ctx.getImageData(0, 0, width, height).data;
+    const diff = AgentPilotPixelDiff.compare(a, b), overlay = document.createElement('canvas'); overlay.width = width; overlay.height = height;
+    const overlayCtx = overlay.getContext('2d'); overlayCtx.putImageData(new ImageData(diff.mask, width, height), 0, 0); ctx.drawImage(overlay, 0, 0);
+    canvas.hidden = false;
+    $('pixelDiffStatus').textContent = `${(100 * diff.changed / diff.total).toFixed(1)}% of sampled pixels differ above the color threshold. Red marks approximate changes; animations, scaling and lighting can affect this. A change does not prove success.`;
+  } catch (err) { if (epoch === pixelDiffEpoch) $('pixelDiffStatus').textContent = err.message || 'Could not compare these images.'; }
+  finally { if (epoch === pixelDiffEpoch) $('compareSnapshotPixels').disabled = !pixelDiffBefore || !pixelDiffAfter; }
+});
 async function refreshSnapshots() {
   const epoch = snapshotUiEpoch;
   try {
@@ -1211,7 +1250,7 @@ async function refreshSnapshots() {
 function scheduleSnapshot(slot) {
   if (!$('snapshotConsent').checked) { $('snapshotStatus').textContent = 'Confirm the snapshot consent first.'; return; }
   if (snapshotCaptureTimer !== null) return;
-  snapshotUiEpoch++; clearTimeout(snapshotPollTimer);
+  snapshotUiEpoch++; pixelDiffEpoch++; $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0; clearTimeout(snapshotPollTimer);
   $('snapshotStatus').textContent = 'Capturing in four seconds. Bring the target window forward; Clear cancels.';
   $('askSnapshot').disabled = true;
   snapshotCaptureTimer = setTimeout(async () => {
@@ -1223,8 +1262,7 @@ function scheduleSnapshot(slot) {
 $('captureBefore').addEventListener('click', () => scheduleSnapshot('before'));
 $('captureAfter').addEventListener('click', () => scheduleSnapshot('after'));
 $('clearSnapshots').addEventListener('click', async () => {
-  snapshotUiEpoch++;
-  clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
+  discardSnapshotView();
   try { await api('/api/snapshots/clear', {}); await refreshSnapshots(); }
   catch (err) { $('snapshotStatus').textContent = err.message; }
 });
@@ -1235,6 +1273,7 @@ $('askSnapshot').addEventListener('click', async () => {
   catch (err) { $('snapshotStatus').textContent = err.message; }
 });
 $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
+window.addEventListener('pagehide', discardSnapshotView);
 let speechAudio = null, speechStream = null, speechRecorder = null, speechTimer = null, speechPollTimer = null, speechEpoch = 0, speechShowResult = false;
 function stopMicrophone() {
   clearTimeout(speechTimer); speechTimer = null;
@@ -1376,6 +1415,7 @@ $('revokeMobileCode').addEventListener('click', async () => {
 });
 function showPairing(message = '') {
   discardLocalSpeech();
+  discardSnapshotView();
   pollGeneration++;
   $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false; document.body.classList.remove('connected');
   $('pairStatus').textContent = message;

@@ -542,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send(403, {"error": "Invalid host"}); return
         path = urlsplit(self.path).path
-        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
+        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/pixel-diff.js": ("pixel-diff.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
         if path in assets:
             name, mime = assets[path]
             self.send(200, (WEB / name).read_bytes(), mime); return
