@@ -179,6 +179,41 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(any(item['preferred_model'] == 'model-a' and item['messages'][-1].get('model') == 'model-a' for item in restored))
             store.close()
 
+    def test_conversation_instructions_are_isolated_saved_and_sent_on_future_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'history.sqlite3'
+            store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            first, second = workspace.initial_id, workspace.create()
+            chat = workspace.get(first); chat.set_instructions('Use concise bullet points.')
+            self.assertEqual(workspace.get(second).snapshot()['instructions'], '')
+            calls = []
+            def respond(model, messages):
+                calls.append(messages)
+                return 'Answer'
+            with patch('agentpilot.chat.chat_text', side_effect=respond):
+                chat.send('local', 'Question')
+                self.wait_for(lambda: chat.snapshot()['status'] == 'idle')
+            self.assertEqual(calls[0][0], {'role': 'system', 'content': 'Conversation instructions from the user:\nUse concise bullet points.'})
+            self.assertEqual(chat.snapshot()['context_messages'], 2)
+            branch = workspace.fork(first, 1)
+            self.assertEqual(workspace.get(branch).snapshot()['instructions'], 'Use concise bullet points.')
+            backup = store.backup(); store.restore(backup)
+            with self.assertRaises(ValueError): chat.set_instructions('x' * 1001)
+            bad = {'format': 'agentpilot-history', 'version': 1, 'conversations': [{'instructions': 'x' * 1001, 'messages': []}], 'recipes': []}
+            with self.assertRaises(ValueError): store.restore(bad)
+            store.close(); store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            self.assertEqual(workspace.get(first).snapshot()['instructions'], 'Use concise bullet points.')
+            self.assertTrue(any(row['instructions'] == 'Use concise bullet points.' for row in store.backup()['conversations']))
+            self.assertEqual(workspace.get(second).snapshot()['instructions'], '')
+            store.close()
+
+    def test_context_indicator_matches_bounded_model_history(self):
+        chat = ChatSession()
+        chat.messages = [{'role': 'user', 'content': str(i)} for i in range(25)]
+        self.assertEqual(chat.snapshot()['context_messages'], 19)
+        chat.messages[-1]['content'] = 'x' * 20001
+        self.assertEqual(chat.snapshot()['context_messages'], 0)
+
     def test_history_refuses_two_companions_using_same_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'history.sqlite3'

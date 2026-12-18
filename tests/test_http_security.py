@@ -88,6 +88,16 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/conversation/model', {'Origin': origin, 'X-AgentPilot-Token': self.server.token}, body), 200)
         self.assertEqual(chat.snapshot()['preferred_model'], 'local-test')
 
+    def test_conversation_instructions_require_authorized_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        chat = self.server.conversations.get(self.server.conversations.initial_id)
+        body = json.dumps({'id': self.server.conversations.initial_id, 'instructions': 'Use a checklist.'})
+        self.assertEqual(self.request('POST', '/api/conversation/instructions', {'Origin': origin}, body), 403)
+        self.assertEqual(self.request('POST', '/api/conversation/instructions', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': self.server.token}, body), 403)
+        self.assertEqual(chat.snapshot()['instructions'], '')
+        self.assertEqual(self.request('POST', '/api/conversation/instructions', {'Origin': origin, 'X-AgentPilot-Token': self.server.token}, body), 200)
+        self.assertEqual(chat.snapshot()['instructions'], 'Use a checklist.')
+
     def test_revoke_rotates_token_and_invalidates_old_access(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         old = self.server.token
