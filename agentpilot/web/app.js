@@ -1241,6 +1241,13 @@ function stopMicrophone() {
   if (speechStream) speechStream.getTracks().forEach(track => track.stop());
   speechStream = null; $('recordSpeech').disabled = false; $('stopRecording').disabled = true;
 }
+function discardLocalSpeech() {
+  speechEpoch++; clearTimeout(speechPollTimer); speechAudio = null; speechShowResult = false;
+  $('speechFile').value = ''; $('speechResult').hidden = true; $('speechText').textContent = '';
+  const recorder = speechRecorder; speechRecorder = null;
+  if (recorder && recorder.state !== 'inactive') recorder.stop();
+  stopMicrophone();
+}
 async function pollSpeech(epoch = speechEpoch) {
   try {
     const state = await api('/api/speech'); if (epoch !== speechEpoch) return;
@@ -1264,7 +1271,7 @@ $('recordSpeech').addEventListener('click', async () => {
     const recorder = new MediaRecorder(stream); speechRecorder = recorder;
     recorder.addEventListener('dataavailable', event => { if (event.data.size) { bytes += event.data.size; if (bytes <= 8_000_000) chunks.push(event.data); } });
     recorder.addEventListener('stop', () => {
-      stopMicrophone(); if (speechRecorder === recorder) speechRecorder = null;
+      if (speechRecorder === recorder) { speechRecorder = null; stopMicrophone(); }
       if (epoch !== speechEpoch) return;
       if (!bytes || bytes > 8_000_000) { $('speechStatus').textContent = 'Recording was empty or exceeded 8 MB.'; return; }
       speechAudio = new Blob(chunks, {type: recorder.mimeType}); $('speechStatus').textContent = 'Recording ready. Confirm consent and choose Transcribe.'; pollSpeech(epoch);
@@ -1272,7 +1279,7 @@ $('recordSpeech').addEventListener('click', async () => {
     recorder.start(1000); $('recordSpeech').disabled = true; $('stopRecording').disabled = false;
     $('speechStatus').textContent = 'Recording microphone audio. Stops after 60 seconds.';
     speechTimer = setTimeout(() => { if (recorder.state !== 'inactive') recorder.stop(); }, 60000);
-  } catch (_) { stopMicrophone(); speechRecorder = null; $('speechStatus').textContent = 'Microphone access was denied or is unavailable.'; }
+  } catch (_) { if (epoch === speechEpoch) { stopMicrophone(); speechRecorder = null; $('speechStatus').textContent = 'Microphone access was denied or is unavailable.'; } }
 });
 $('stopRecording').addEventListener('click', () => { if (speechRecorder?.state !== 'inactive') speechRecorder?.stop(); });
 $('speechFile').addEventListener('change', event => {
@@ -1291,8 +1298,7 @@ $('transcribeSpeech').addEventListener('click', async () => {
   } catch (err) { if (epoch === speechEpoch) { $('speechStatus').textContent = err.message; $('transcribeSpeech').disabled = false; } }
 });
 $('cancelSpeech').addEventListener('click', async () => {
-  speechEpoch++; clearTimeout(speechPollTimer); speechAudio = null; speechShowResult = false; $('speechFile').value = ''; $('speechResult').hidden = true; $('speechText').textContent = '';
-  if (speechRecorder && speechRecorder.state !== 'inactive') speechRecorder.stop(); speechRecorder = null; stopMicrophone();
+  discardLocalSpeech();
   try { await api('/api/speech/cancel', {}); await pollSpeech(); } catch (err) { $('speechStatus').textContent = err.message; }
 });
 $('useSpeech').addEventListener('click', () => {
@@ -1300,7 +1306,7 @@ $('useSpeech').addEventListener('click', () => {
   if (next.length > 4000) { $('speechStatus').textContent = 'Transcription and draft exceed 4,000 characters.'; return; }
   input.value = next; resizeComposer(); input.focus(); $('speechStatus').textContent = 'Added to draft; review before sending.';
 });
-window.addEventListener('pagehide', () => { speechEpoch++; if (speechRecorder && speechRecorder.state !== 'inactive') speechRecorder.stop(); stopMicrophone(); });
+window.addEventListener('pagehide', discardLocalSpeech);
 async function refreshVoice() {
   try {
     const state = await api('/api/voice');
@@ -1369,6 +1375,7 @@ $('revokeMobileCode').addEventListener('click', async () => {
   catch (err) { $('mobileSetupStatus').textContent = err.message; }
 });
 function showPairing(message = '') {
+  discardLocalSpeech();
   pollGeneration++;
   $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false; document.body.classList.remove('connected');
   $('pairStatus').textContent = message;
@@ -1391,6 +1398,7 @@ $('pairForm').addEventListener('submit', async e => {
   token = value; await connect();
 });
 $('revoke').addEventListener('click', async () => {
+  discardLocalSpeech();
   try {
     await api('/api/revoke', {}); sessionStorage.removeItem('agentpilot-token'); sessionStorage.removeItem('agentpilot-conversation'); $('mobileCode').textContent = ''; $('mobileCodePanel').hidden = true; conversationDrafts.clear(); conversationList = []; conversationListKey = ''; conversationSearchIds = null; conversationSearchEpoch++; clearTimeout(conversationSearchTimer); conversationId = null; conversationEpoch++; chatCurrent = null; chatPrevious = ''; clearContext(); $('chatInput').value = ''; $('chatMessages').replaceChildren(); $('conversationList').replaceChildren(); token = '';
     showPairing('Access revoked. A new private code is printed in the companion terminal.');
