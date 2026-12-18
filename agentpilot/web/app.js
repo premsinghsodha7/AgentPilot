@@ -1189,8 +1189,12 @@ $('taskResume').addEventListener('click', async () => {
   catch (err) { $('taskError').textContent = err.message; }
 });
 let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0, ocrUiEpoch = 0, ocrKey = '', currentOcr = null;
+let windowCaptureEpoch = 0, windowCaptureStream = null;
 let pixelDiffBefore = null, pixelDiffAfter = null, ocrReadings = {};
 function discardSnapshotView() {
+  windowCaptureEpoch++;
+  if (windowCaptureStream) windowCaptureStream.getTracks().forEach(track => track.stop());
+  windowCaptureStream = null; $('windowCaptureConsent').checked = false; $('captureWindow').disabled = false;
   snapshotUiEpoch++; pixelDiffEpoch++; ocrUiEpoch++; ocrKey = ''; currentOcr = null; clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
   pixelDiffBefore = null; pixelDiffAfter = null; ocrReadings = {};
   for (const slot of ['before', 'after']) { $(`${slot}Preview`).hidden = true; $(`${slot}Image`).removeAttribute('src'); }
@@ -1203,6 +1207,26 @@ function discardSnapshotView() {
   $('ocrCompare').disabled = true; $('ocrCompareResult').hidden = true; $('ocrCompareResult').textContent = '';
   $('ocrCompareStatus').textContent = 'Run OCR separately on both snapshots to compare recognized words.';
   if (attachedContext?.name === 'Untrusted OCR text from a local snapshot') clearContext();
+}
+async function readOneWindowFrame(stream) {
+  const video = document.createElement('video'); let timer;
+  windowCaptureStream = stream;
+  try {
+    await new Promise((resolve, reject) => {
+      const done = (error) => { clearTimeout(timer); video.onloadeddata = null; video.onerror = null; error ? reject(error) : resolve(); };
+      timer = setTimeout(() => done(new Error('Window did not produce a frame.')), 10000);
+      video.onloadeddata = () => done(); video.onerror = () => done(new Error('Unable to read the selected window.'));
+      video.muted = true; video.playsInline = true; video.srcObject = stream; video.play().catch(() => done(new Error('Unable to read the selected window.')));
+    });
+    if (!video.videoWidth || !video.videoHeight) throw new Error('The selected window has no visible frame.');
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(video.videoWidth * scale)); canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  } finally {
+    clearTimeout(timer); video.pause(); video.srcObject = null;
+    if (windowCaptureStream === stream) windowCaptureStream = null;
+  }
 }
 async function renderOcr(result, images) {
   const epoch = ++ocrUiEpoch, canvas = $('ocrCanvas'); canvas.hidden = true; canvas.width = 0; canvas.height = 0;
@@ -1313,6 +1337,25 @@ $('askSnapshot').addEventListener('click', async () => {
 });
 $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
 window.addEventListener('pagehide', discardSnapshotView);
+$('captureWindow').addEventListener('click', async () => {
+  if (!$('windowCaptureConsent').checked) { $('windowCaptureStatus').textContent = 'Confirm that you want to select a window first.'; return; }
+  const epoch = ++windowCaptureEpoch, slot = $('windowCaptureSlot').value;
+  $('captureWindow').disabled = true; $('windowCaptureStatus').textContent = 'Choose one window in your browser. Sharing stops after one frame.';
+  try {
+    const current = () => epoch === windowCaptureEpoch && $('windowCaptureConsent').checked && $('windowCaptureSlot').value === slot;
+    const image = await AgentPilotWindowCapture.capture(navigator.mediaDevices, readOneWindowFrame, current);
+    if (!current()) return;
+    const plan = await api('/api/snapshots/window/prepare', {slot, consent: true});
+    if (!current()) return;
+    await api('/api/snapshots/window/import', {id: plan.id, image});
+    if (!current()) return;
+    $('windowCaptureStatus').textContent = 'Window snapshot saved. Review the entire preview before using OCR or a model.';
+    await refreshSnapshots();
+  } catch (err) {
+    if (epoch === windowCaptureEpoch) $('windowCaptureStatus').textContent = err.name === 'InvalidStateError' ? 'Window selection needs a focused tab and a direct click; the browser denied this request.' : err.name === 'NotAllowedError' ? 'Window selection was cancelled or permission was denied.' : err.message || 'Window capture was cancelled.';
+  }
+  finally { if (epoch === windowCaptureEpoch) $('captureWindow').disabled = false; }
+});
 $('ocrStart').addEventListener('click', async () => {
   if (!$('ocrConsent').checked) { $('ocrStatus').textContent = 'Confirm local OCR on this snapshot first.'; return; }
   delete ocrReadings[$('ocrSlot').value]; ocrKey = ''; currentOcr = null; renderOcr(null, {});

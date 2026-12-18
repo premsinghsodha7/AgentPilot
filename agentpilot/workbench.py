@@ -542,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send(403, {"error": "Invalid host"}); return
         path = urlsplit(self.path).path
-        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/pixel-diff.js": ("pixel-diff.js", "text/javascript; charset=utf-8"), "/ocr-diff.js": ("ocr-diff.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
+        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/window-capture.js": ("window-capture.js", "text/javascript; charset=utf-8"), "/pixel-diff.js": ("pixel-diff.js", "text/javascript; charset=utf-8"), "/ocr-diff.js": ("ocr-diff.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
         if path in assets:
             name, mime = assets[path]
             self.send(200, (WEB / name).read_bytes(), mime); return
@@ -619,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             path = urlsplit(self.path).path
-            limit = 11 * 1024 * 1024 if path == '/api/speech/transcribe' and self.local_host() else (10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY)
+            limit = 11 * 1024 * 1024 if path in ('/api/speech/transcribe', '/api/snapshots/window/import') and self.local_host() else (10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY)
             if not 0 < length <= limit:
                 raise ValueError("Invalid request size.")
             body = json.loads(self.rfile.read(length))
@@ -652,6 +652,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/snapshots/capture":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.capture(body.get('slot'), body.get('consent'))
+            elif path == "/api/snapshots/window/prepare":
+                if not self.local_host(): raise ValueError('Window snapshots are available only on this computer.')
+                result.update(self.server.snapshots.prepare_window(body.get('slot'), body.get('consent')))
+            elif path == "/api/snapshots/window/import":
+                if not self.local_host(): raise ValueError('Window snapshots are available only on this computer.')
+                self.server.snapshots.import_window(body.get('id'), body.get('image'))
             elif path == "/api/snapshots/ask":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'))

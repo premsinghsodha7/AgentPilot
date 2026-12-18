@@ -1,6 +1,8 @@
 """Local, read-only analysis of explicitly supplied screenshots."""
 import base64
 import json
+import secrets
+import struct
 import urllib.error
 import urllib.request
 import threading
@@ -21,6 +23,7 @@ class SnapshotSession:
         self.answer = ''
         self.ocr_result = None
         self.ocr_process = None
+        self.window_plan = None
 
     def snapshot(self):
         with self.lock:
@@ -96,6 +99,29 @@ class SnapshotSession:
             self.status, self.ocr_result, self.message = 'ocr', None, 'Recognizing text locally with Tesseract.'
         threading.Thread(target=self._recognize, args=(generation, slot, image), daemon=True).start()
 
+    def prepare_window(self, slot, consent):
+        if not self.enabled or consent is not True: raise ValueError('Enable desktop mode and confirm window capture first.')
+        if slot not in ('before', 'after'): raise ValueError('Choose before or after.')
+        with self.lock:
+            if self.status in ('capturing', 'thinking', 'ocr'): raise ValueError('Wait for the current operation or clear it first.')
+            self.window_plan = {'id': secrets.token_urlsafe(24), 'generation': self.generation, 'slot': slot}
+            return {'id': self.window_plan['id']}
+
+    def import_window(self, plan_id, encoded):
+        if not isinstance(encoded, str) or len(encoded) > 11_000_000: raise ValueError('Invalid snapshot data.')
+        try: image = base64.b64decode(encoded, validate=True)
+        except (TypeError, ValueError) as exc: raise ValueError('Invalid snapshot data.') from exc
+        if len(image) < 24 or len(image) > 8_000_000 or not image.startswith(b'\x89PNG\r\n\x1a\n') or image[12:16] != b'IHDR':
+            raise ValueError('Expected a bounded PNG snapshot.')
+        width, height = struct.unpack('!II', image[16:24])
+        if not 0 < width <= 4096 or not 0 < height <= 4096 or width * height > 10_000_000: raise ValueError('Snapshot dimensions exceed the limit.')
+        with self.lock:
+            plan = self.window_plan
+            if not plan or plan['id'] != plan_id or plan['generation'] != self.generation: raise ValueError('Window capture expired; choose the window again.')
+            if self.status in ('capturing', 'thinking', 'ocr'): raise ValueError('Wait for the current operation or clear it first.')
+            self.window_plan = None; self.generation += 1; self.images[plan['slot']] = image
+            self.answer = ''; self.ocr_result = None; self.status = 'idle'; self.message = 'Window snapshot received. Review the entire preview before analysis.'
+
     def _recognize(self, generation, slot, image):
         def register(process):
             with self.lock:
@@ -116,7 +142,7 @@ class SnapshotSession:
             try:
                 if self.ocr_process and self.ocr_process.poll() is None: self.ocr_process.terminate()
             except OSError: pass
-            self.ocr_process = None; self.ocr_result = None; self.images = {}; self.answer = ''; self.status = 'idle'; self.message = 'Snapshots cleared from companion memory.'
+            self.ocr_process = None; self.window_plan = None; self.ocr_result = None; self.images = {}; self.answer = ''; self.status = 'idle'; self.message = 'Snapshots cleared from companion memory.'
 
 
 def ask_snapshots(model, question, images, timeout=180):

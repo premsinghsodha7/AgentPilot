@@ -12,6 +12,7 @@ class HttpSecurityTests(unittest.TestCase):
     def test_pixel_difference_script_is_served(self):
         self.assertEqual(self.request('GET', '/pixel-diff.js'), 200)
         self.assertEqual(self.request('GET', '/ocr-diff.js'), 200)
+        self.assertEqual(self.request('GET', '/window-capture.js'), 200)
 
     def test_snapshots_require_token_origin_and_local_host(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'
@@ -31,6 +32,18 @@ class HttpSecurityTests(unittest.TestCase):
             recognize.assert_not_called()
             self.assertEqual(self.request('POST', '/api/snapshots/ocr', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
             recognize.assert_called_once_with('before', True)
+        with patch.object(self.server.snapshots, 'prepare_window', return_value={'id': 'plan'}) as prepare:
+            self.assertEqual(self.request('POST', '/api/snapshots/window/prepare', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/snapshots/window/prepare', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            prepare.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/window/prepare', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+        with patch.object(self.server.snapshots, 'import_window') as upload:
+            payload = json.dumps({'id': 'plan', 'image': 'abc'})
+            self.assertEqual(self.request('POST', '/api/snapshots/window/import', {'Origin': origin}, payload), 403)
+            self.assertEqual(self.request('POST', '/api/snapshots/window/import', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, payload), 403)
+            upload.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/window/import', {'Origin': origin, 'X-AgentPilot-Token': token}, payload), 200)
+            upload.assert_called_once_with('plan', 'abc')
 
     def test_checkout_requires_token_and_matching_origin(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'
@@ -235,6 +248,8 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(request('GET', '/api/snapshots', remote)[0], 404)
             self.assertEqual(request('POST', '/api/snapshots/capture', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('POST', '/api/snapshots/ocr', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
+            self.assertEqual(request('POST', '/api/snapshots/window/prepare', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
+            self.assertEqual(request('POST', '/api/snapshots/window/import', remote, json.dumps({'id': 'plan', 'image': 'abc'}))[0], 400)
             self.assertEqual(request('GET', '/api/checkout', remote)[0], 404)
             self.assertEqual(request('GET', '/api/speech', remote)[0], 404)
             self.assertEqual(request('GET', '/api/voice', remote)[0], 404)
