@@ -18,20 +18,30 @@ class ChatSession:
         self.generation = 0
         self.revision = 0
         self.first_prompt = ''
+        self.preferred_model = None
         self.unsaved_response = False
         self.store, self.conversation_id = store, conversation_id
         if store is not None:
-            self.first_prompt, self.messages = store.read(conversation_id)
+            self.first_prompt, self.messages, self.preferred_model = store.read(conversation_id)
 
     def bind(self, store, conversation_id):
         self.store, self.conversation_id = store, conversation_id
-        self.first_prompt, self.messages = store.read(conversation_id)
+        self.first_prompt, self.messages, self.preferred_model = store.read(conversation_id)
 
     def snapshot(self, since=None):
         with self.lock:
             if type(since) is int and since == self.revision:
                 return {'unchanged': True, 'revision': self.revision}
-            return {'status': self.status, 'message': self.message, 'messages': list(self.messages), 'first_prompt': self.first_prompt, 'revision': self.revision}
+            return {'status': self.status, 'message': self.message, 'messages': list(self.messages), 'first_prompt': self.first_prompt, 'preferred_model': self.preferred_model, 'revision': self.revision}
+
+    def set_model(self, model):
+        if not isinstance(model, str) or not 1 <= len(model.strip()) <= 100:
+            raise ValueError('Choose a local model name of up to 100 characters.')
+        with self.lock:
+            model = model.strip()
+            if self.store is not None: self.store.set_model(self.conversation_id, model)
+            self.preferred_model = model
+            self.revision += 1
 
     def send(self, model, text):
         if not isinstance(model, str) or not 1 <= len(model.strip()) <= 100:
@@ -45,7 +55,8 @@ class ChatSession:
                 raise ValueError('The previous answer is not saved. Copy it or export this chat as Markdown before continuing elsewhere.')
             prompt = ' '.join(text.split())[:60]
             if self.store is not None:
-                self.store.append(self.conversation_id, 'user', text.strip(), prompt)
+                self.store.append(self.conversation_id, 'user', text.strip(), prompt, preferred_model=model.strip())
+            self.preferred_model = model.strip()
             if not self.first_prompt: self.first_prompt = prompt
             self.messages.append({'role': 'user', 'content': text.strip()})
             messages, generation = self._begin()
@@ -60,7 +71,7 @@ class ChatSession:
         for row in reversed(self.messages[-19:]):
             if len(row['content']) > remaining:
                 break
-            messages.append(dict(row))
+            messages.append({'role': row['role'], 'content': row['content']})
             remaining -= len(row['content'])
         messages.reverse()
         return messages, self.generation
@@ -73,6 +84,8 @@ class ChatSession:
                 raise ValueError('A local chat request is already running.')
             if not self.messages or self.messages[-1]['role'] != 'user':
                 raise ValueError('There is no unanswered message to retry.')
+            if self.store is not None: self.store.set_model(self.conversation_id, model.strip())
+            self.preferred_model = model.strip()
             messages, generation = self._begin()
         threading.Thread(target=self.run, args=(model.strip(), messages, generation), daemon=True).start()
 
@@ -101,9 +114,9 @@ class ChatSession:
             self.busy = False
             self.revision += 1
             if generation == self.generation:
-                self.messages.append({'role': 'assistant', 'content': reply})
+                self.messages.append({'role': 'assistant', 'content': reply, 'model': model})
                 try:
-                    if self.store is not None: self.store.append(self.conversation_id, 'assistant', reply)
+                    if self.store is not None: self.store.append(self.conversation_id, 'assistant', reply, model=model)
                     self.status, self.message = 'idle', 'Ready to chat with a local model.'
                 except (sqlite3.Error, OSError, ValueError):
                     self.unsaved_response = True
