@@ -542,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send(403, {"error": "Invalid host"}); return
         path = urlsplit(self.path).path
-        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
+        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/pixel-diff.js": ("pixel-diff.js", "text/javascript; charset=utf-8"), "/ocr-diff.js": ("ocr-diff.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
         if path in assets:
             name, mime = assets[path]
             self.send(200, (WEB / name).read_bytes(), mime); return
@@ -655,6 +655,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/snapshots/ask":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'))
+            elif path == "/api/snapshots/ocr":
+                if not self.local_host(): raise ValueError('OCR is available only on this computer.')
+                self.server.snapshots.recognize(body.get('slot'), body.get('consent'))
             elif path == "/api/snapshots/use-evidence":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.use_evidence(self.server.desktop.snapshot().get('evidence'), body.get('consent'))

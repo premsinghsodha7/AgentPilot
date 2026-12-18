@@ -20,12 +20,13 @@ class ComparisonTests(unittest.TestCase):
         def request(path, payload=None, timeout=180):
             if path == '/api/ps': return {'models': [{'name': 'a:latest', 'size': 100}, {'name': 'b:latest', 'size': 200}]}
             calls.append(payload)
-            return {'message': {'content': '5' if '2 + 3' in payload['messages'][0]['content'] else 'READY'}}
+            prompt = payload['messages'][0]['content']
+            return {'message': {'content': '5' if '2 + 3' in prompt else 'OPEN,READ,STOP' if 'A task must' in prompt else 'READY'}}
         with patch('agentpilot.benchmark.require_downloaded_model') as require, patch('agentpilot.benchmark._request', side_effect=request):
             comparison.start(['a', 'b'], True)
             self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
         result = comparison.snapshot()['results']
-        self.assertEqual(len(calls), 4); self.assertEqual(require.call_count, 2)
+        self.assertEqual(len(calls), 6); self.assertEqual(require.call_count, 2)
         self.assertTrue(all(case['passed'] for model in result for case in model['cases']))
         self.assertEqual(result[0]['ollama_loaded_bytes'], 100)
         self.assertIsNone(result[0]['peak_ram_bytes'])

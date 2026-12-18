@@ -8,7 +8,7 @@ const speech = source.slice(source.indexOf('let speechAudio ='), source.indexOf(
 const pairing = source.slice(source.indexOf('function showPairing('), source.indexOf('async function connect()'));
 assert(speech.includes('function discardLocalSpeech()') && pairing.includes('discardLocalSpeech()'));
 const elements = new Map();
-const context = {clearTimeout, document: {body: {classList: {remove() {}}}},
+const context = {clearTimeout, discardSnapshotView() {}, document: {body: {classList: {remove() {}}}},
   $: id => { if (!elements.has(id)) elements.set(id, {}); return elements.get(id); }, pollGeneration: 0};
 vm.createContext(context);
 vm.runInContext(speech + pairing + `

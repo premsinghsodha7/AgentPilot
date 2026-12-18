@@ -1,0 +1,12 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {compare} = require('../agentpilot/web/pixel-diff.js');
+const before = Uint8ClampedArray.from([0, 0, 0, 255, 80, 80, 80, 255, 255, 255, 255, 255]);
+const after = Uint8ClampedArray.from([0, 0, 0, 255, 104, 80, 80, 255, 200, 255, 255, 255]);
+const result = compare(before, after);
+assert.equal(result.changed, 1); assert.equal(result.total, 3);
+assert.equal(result.mask[3], 0); assert.equal(result.mask[7], 0); assert.equal(result.mask[11], 180);
+assert.equal(compare(before, before).changed, 0);
+assert.throws(() => compare(before, after.subarray(1)));
+assert.throws(() => compare(before, after, -1));
+console.log('Pixel difference checks passed.');
