@@ -3,10 +3,66 @@ import threading
 import time
 from unittest.mock import patch
 
-from agentpilot.workbench import Session, repeats_last_execution
+from agentpilot.workbench import Session, repeats_last_execution, remember_task, task_memory_feedback
 
 
 class SessionTests(unittest.TestCase):
+    def test_followup_memory_is_bounded_and_marked_unverified(self):
+        memory = []
+        for index in range(8):
+            memory = remember_task(memory, str(index) + 'x' * 800, 'y' * 1200, 'limit_reached')
+        self.assertEqual(len(memory), 5)
+        self.assertTrue(memory[0]['task'].startswith('3'))
+        self.assertEqual(len(memory[0]['task']), 600)
+        self.assertEqual(len(memory[0]['summary']), 1000)
+        self.assertIn('untrusted context', task_memory_feedback(memory))
+        self.assertIn('incomplete work', task_memory_feedback(memory))
+        self.assertEqual(task_memory_feedback([]), '')
+
+    def test_followup_model_receives_previous_unverified_result_on_same_page(self):
+        from types import SimpleNamespace
+        class Page:
+            url = 'https://example.com/'
+            def is_closed(self): return False
+            def goto(self, *args, **kwargs): pass
+            def wait_for_timeout(self, value): pass
+            def screenshot(self, **kwargs): return b'unchanged'
+        page = Page()
+        class Context:
+            pages = [page]
+            def route(self, *args): pass
+            def on(self, *args): pass
+            def close(self): pass
+        class Driver:
+            def __enter__(self): return SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=lambda *a, **kw: Context()))
+            def __exit__(self, *args): pass
+        seen = []
+        def model(_base, _model, task, _image, history, **kwargs):
+            seen.append((task, list(history), kwargs['feedback']))
+            return {'action': 'finish', 'summary': 'Initial claim' if len(seen) == 1 else 'Checked claim'}
+        session = Session()
+        def wait_for(predicate):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if predicate(): return
+                time.sleep(.01)
+            self.fail('Session did not reach expected state')
+        modules = {'playwright': SimpleNamespace(), 'playwright.sync_api': SimpleNamespace(sync_playwright=lambda: Driver())}
+        with patch.dict('sys.modules', modules), patch('agentpilot.workbench.propose', side_effect=model):
+            session.start({'url': 'https://example.com', 'hosts': ['example.com'], 'task': 'Read the page', 'control_hints': False})
+            wait_for(lambda: session.snapshot()['status'] == 'approval')
+            session.decide(True, 1, session.run_id)
+            wait_for(lambda: session.snapshot()['status'] == 'finished')
+            session.followup('Verify the report', session.run_id)
+            wait_for(lambda: len(seen) == 2 and session.snapshot()['status'] == 'approval')
+            self.assertIn('Read the page', seen[1][2])
+            self.assertIn('Initial claim', seen[1][2])
+            self.assertIn('untrusted context', seen[1][2])
+            self.assertEqual(session.snapshot()['previous_tasks'][0]['status'], 'finished')
+            session.decide(True, 1, session.run_id)
+            wait_for(lambda: session.snapshot()['status'] == 'finished')
+            session.stop(); wait_for(lambda: session.snapshot()['status'] == 'stopped')
+
     def test_repeated_executed_action_is_flagged_even_after_a_decline(self):
         click = {"action": "click", "x": 10, "y": 20}
         history = [{"action": click, "outcome": "executed"}, {"action": {"action": "navigate"}, "outcome": "not executed"}]

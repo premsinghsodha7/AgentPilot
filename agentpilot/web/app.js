@@ -10,7 +10,7 @@ let pollGeneration = 0;
 let lastDownloadStatus = '';
 let modelAvailability = 'checking', modelsRunning = false;
 let desktopCurrent = null;
-let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', dismissedTaskRun = null;
+let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', taskMemoryKey = '', dismissedTaskRun = null;
 let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scrollRequested = false;
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
 let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
@@ -228,7 +228,7 @@ function updateComposer() {
   $('modeChat').classList.toggle('selected', !isTask); $('modeTask').classList.toggle('selected', isTask);
   $('modeChat').setAttribute('aria-pressed', String(!isTask)); $('modeTask').setAttribute('aria-pressed', String(isTask));
   $('taskStartFields').hidden = !isTask || sessionActive; $('taskSessionNotice').hidden = !isTask || !sessionActive;
-  $('taskSessionNotice').textContent = 'Active browser task: review proposals above. Follow-ups reuse the same allowed sites and model.';
+  $('taskSessionNotice').textContent = 'Follow-ups reuse the browser, allowed sites and model. The latest five previous task descriptions and unverified reports are sent to the model.';
   $('quickUrl').required = isTask && !followup;
   $('quickUrl').disabled = isTask && sessionActive; $('quickHosts').disabled = isTask && sessionActive; $('quickSteps').disabled = isTask && sessionActive;
   $('chatModel').disabled = modelSavePending || (isTask && sessionActive);
@@ -378,6 +378,19 @@ function render(s) {
     $('taskApprove').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve action';
     $('taskApprove').disabled = s.status !== 'approval'; $('taskRevise').disabled = s.status !== 'approval';
     $('taskCopy').hidden = !(s.action?.action === 'finish' || ['finished', 'limit_reached'].includes(s.status));
+    $('taskInsights').hidden = !['finished', 'limit_reached'].includes(s.status);
+    const previousTasks = s.previous_tasks || [];
+    $('taskMemory').hidden = !previousTasks.length;
+    const memoryKey = JSON.stringify(previousTasks);
+    if (memoryKey !== taskMemoryKey) {
+      $('taskMemoryList').replaceChildren(...previousTasks.map(item => {
+        const li = document.createElement('li');
+        const title = document.createElement('strong'); title.textContent = item.task;
+        const detail = document.createElement('p'); detail.textContent = `${item.status === 'limit_reached' ? 'Limit reached; may be incomplete' : 'Accepted model report, unverified'}: ${item.summary}`;
+        li.append(title, detail); return li;
+      }));
+      taskMemoryKey = memoryKey;
+    }
     $('taskResume').hidden = !['recovering', 'model_error'].includes(s.status);
     $('taskRetryWrap').hidden = s.status !== 'model_error';
     $('taskResume').textContent = s.status === 'model_error' ? 'Retry local model' : 'Reopen last page';
@@ -925,6 +938,27 @@ $('taskCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(text); $('taskCopy').textContent = 'Copied'; }
   catch (_) { $('taskCopy').textContent = 'Select result to copy'; }
   setTimeout(() => { $('taskCopy').textContent = 'Copy result'; }, 2200);
+});
+function draftTaskInsight(text, mode) {
+  if (!['finished', 'limit_reached'].includes(current?.status)) return;
+  const input = $('chatInput'), next = text + (input.value.trim() ? '\n\n' + input.value : '');
+  if (next.length > 4000) { $('taskError').textContent = 'The current draft is too long. Shorten it before adding this action.'; return; }
+  composerMode = mode; updateComposer(); if (mode === 'chat') applyChatModel();
+  input.value = next; resizeComposer(); input.focus();
+  $('composerError').textContent = 'Added to your draft. Review it before sending.';
+}
+$('verifyTask').addEventListener('click', () => draftTaskInsight('Verify the previous task outcome against the current page. Report what is supported, what is missing, and any uncertainty. Do not assume the earlier report is correct.', 'task'));
+$('checkTaskGaps').addEventListener('click', () => draftTaskInsight('Inspect the current page for unfinished work from the previous task. List missing items and uncertainties; do not make changes without a separate approval.', 'task'));
+$('taskToChat').addEventListener('click', () => {
+  const task = (current?.task || '').slice(0, 1000), report = (current?.message || '').slice(0, 1600);
+  draftTaskInsight(`Review this browser task report as unverified text. Identify assumptions, open questions and suggested next steps. You cannot see the page.\n\nTask: ${task}\n\nReported result: ${report}`, 'chat');
+});
+$('taskReport').addEventListener('click', () => {
+  if (!['finished', 'limit_reached'].includes(current?.status)) return;
+  const state = current, previous = state.previous_tasks || [], audit = state.audit || [];
+  const report = ['# AgentPilot task report', '', 'Model reports are unverified; review the page and action outcomes.', '', `Status: ${state.status}`, `Model: ${state.model || 'Unknown'}`, `Current page: ${state.url || 'Unavailable'}`, '', '## Current task', '', state.task || '', '', '## Reported result', '', state.message || '', '', '## Earlier tasks in this browser session', '', ...previous.flatMap(item => [`### ${item.status}`, '', item.task, '', item.summary, '']), '## Action metadata', '', ...audit.map(item => `- Run ${item.run}, step ${item.step}: ${item.action} — ${item.outcome}`), ''].join('\n');
+  const url = URL.createObjectURL(new Blob([report], {type: 'text/markdown;charset=utf-8'}));
+  const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-task-report.md'; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 });
 $('taskStop').addEventListener('click', async () => {
   $('taskError').textContent = '';
