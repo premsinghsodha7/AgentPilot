@@ -172,9 +172,47 @@ function branchControl(index) {
     } catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
   });
 }
+let modelSavePending = false;
+function applyChatModel() {
+  if (composerMode !== 'chat' || modelSavePending || !chatCurrent?.preferred_model) return;
+  const preferred = chatCurrent.preferred_model;
+  if (Array.from($('chatModel').options).some(option => option.value === preferred)) {
+    $('chatModel').value = preferred;
+    if ($('chatStatus').textContent.startsWith('Saved model ')) $('chatStatus').textContent = chatCurrent.message;
+  }
+  else $('chatStatus').textContent = `Saved model ${preferred} is unavailable. Choose an installed model.`;
+}
+$('chatModel').addEventListener('change', async () => {
+  const id = conversationId, epoch = conversationEpoch, model = $('chatModel').value;
+  if (composerMode !== 'chat' || !id || !model || modelSavePending) return;
+  modelSavePending = true; updateComposer();
+  try {
+    await api('/api/conversation/model', {id, model});
+    const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
+    if (epoch === conversationEpoch) renderChat(state);
+  } catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
+  finally { modelSavePending = false; updateComposer(); applyChatModel(); }
+});
+function regenerateControl(index) {
+  return messageAction('⟳', 'Regenerate in new branch', async event => {
+    const id = conversationId, epoch = conversationEpoch, model = $('chatModel').value;
+    if (!id || composerMode !== 'chat' || !model || modelSavePending) { $('chatStatus').textContent = 'Choose a local model in chat mode first.'; return; }
+    const button = event.currentTarget; button.disabled = true;
+    let branch;
+    try {
+      branch = await api('/api/conversation/fork', {id, through: index - 1});
+      await api('/api/conversation/retry', {id: branch.id, model});
+      conversationList = (await api('/api/conversations')).conversations; renderConversationList();
+      if (epoch === conversationEpoch) await selectConversation(branch.id);
+    } catch (err) {
+      if (branch) { conversationList = (await api('/api/conversations')).conversations; renderConversationList(); if (epoch === conversationEpoch) await selectConversation(branch.id); }
+      if (epoch === conversationEpoch || conversationId === branch?.id) $('chatStatus').textContent = `${branch ? 'Branch created; retry did not start: ' : ''}${err.message}`;
+    } finally { button.disabled = false; }
+  });
+}
 $('exportChat').addEventListener('click', () => {
   const messages = chatCurrent?.messages || []; if (!messages.length) return;
-  const markdown = '# AgentPilot conversation\n\n' + messages.map(row => `## ${row.role === 'user' ? 'You' : 'Local model'}\n\n${row.content}\n`).join('\n');
+  const markdown = '# AgentPilot conversation\n\n' + messages.map(row => `## ${row.role === 'user' ? 'You' : `Local model${row.model ? ` (${row.model})` : ''}`}\n\n${row.content}\n`).join('\n');
   const url = URL.createObjectURL(new Blob([markdown], {type: 'text/markdown;charset=utf-8'}));
   const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-conversation.md'; document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -190,7 +228,7 @@ function updateComposer() {
   $('taskSessionNotice').textContent = 'Active browser task: review proposals above. Follow-ups reuse the same allowed sites and model.';
   $('quickUrl').required = isTask && !followup;
   $('quickUrl').disabled = isTask && sessionActive; $('quickHosts').disabled = isTask && sessionActive; $('quickSteps').disabled = isTask && sessionActive;
-  $('chatModel').disabled = isTask && sessionActive;
+  $('chatModel').disabled = modelSavePending || (isTask && sessionActive);
   if (isTask && sessionActive && current?.model && Array.from($('chatModel').options).some(option => option.value === current.model)) $('chatModel').value = current.model;
   $('quickScope').textContent = sessionActive ? `This session uses the same browser, allowed sites, and model (${current?.model || 'selected at start'}).` : 'The starting website is allowed for this session. Add exact hostnames only if the task needs them.';
   $('chatInput').placeholder = isTask ? 'Describe what you want the agent to do…' : 'Ask anything…';
@@ -371,6 +409,7 @@ function renderChat(state) {
   $('retryResponse').hidden = busy || state.messages.at(-1)?.role !== 'user';
   $('exportChat').disabled = !state.messages.length;
   $('chatStatus').textContent = state.message;
+  applyChatModel();
   updateComposer();
   $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
   const key = JSON.stringify(state.messages);
@@ -379,11 +418,12 @@ function renderChat(state) {
     const article = document.createElement('article');
     article.className = `chat-message ${row.role === 'user' ? 'user' : 'assistant'}`;
     if (state.messages.length > renderedMessageCount && index === state.messages.length - 1) article.classList.add('fresh');
-    const name = document.createElement('strong'); name.textContent = row.role === 'user' ? 'You' : 'Local model';
+    const name = document.createElement('strong'); name.textContent = row.role === 'user' ? 'You' : `Local model${row.model ? ` · ${row.model}` : ''}`;
     article.append(name);
     const actions = document.createElement('div'); actions.className = 'message-actions';
     if (row.role === 'assistant') {
       article.append(renderMarkdown(row.content)); actions.append(copyControl(row.content, 'Copy reply'));
+      if (index > 0 && state.messages[index - 1].role === 'user') actions.append(regenerateControl(index));
     } else {
       const paragraph = document.createElement('p'); paragraph.textContent = row.content; article.append(paragraph);
       actions.append(messageAction('↺', 'Use message as draft', () => {
@@ -622,6 +662,7 @@ async function models() {
     if (!data.models.length) {
       const option = document.createElement('option'); option.value = ''; option.textContent = 'No downloaded models'; $('chatModel').append(option);
     }
+    applyChatModel();
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
@@ -760,7 +801,7 @@ $('form').addEventListener('submit', async e => {
 });
 $('targetSelect').addEventListener('change', () => render(current));
 $('taskTargetSelect').addEventListener('change', () => { $('targetSelect').value = $('taskTargetSelect').value; render(current); });
-$('modeChat').addEventListener('click', () => { composerMode = 'chat'; $('composerError').textContent = ''; updateComposer(); });
+$('modeChat').addEventListener('click', () => { composerMode = 'chat'; $('composerError').textContent = ''; updateComposer(); applyChatModel(); });
 $('modeTask').addEventListener('click', () => { composerMode = 'task'; $('composerError').textContent = ''; updateComposer(); });
 function resizeComposer() {
   const input = $('chatInput'); input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`;

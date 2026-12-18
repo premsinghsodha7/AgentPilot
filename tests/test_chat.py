@@ -36,6 +36,8 @@ class ChatTests(unittest.TestCase):
             self.wait_for(lambda: len(chat.snapshot()['messages']) == 4)
         self.assertEqual(calls[0][0], 'local-model')
         self.assertEqual([row['role'] for row in calls[1][1]], ['user', 'assistant', 'user'])
+        self.assertTrue(all(set(row) == {'role', 'content'} for row in calls[1][1]))
+        self.assertEqual(chat.snapshot()['messages'][-1]['model'], 'local-model')
         self.assertEqual(chat.snapshot()['messages'][-1]['content'], 'Answer 2')
 
     def test_clear_discards_inflight_reply_and_blocks_overlapping_requests(self):
@@ -145,6 +147,38 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(restored.get(restored.initial_id).snapshot()['messages'], [])
             reopened.close()
 
+    def test_legacy_history_upgrade_model_preferences_branch_and_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'history.sqlite3'
+            db = sqlite3.connect(path)
+            db.execute('CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT, first_prompt TEXT NOT NULL DEFAULT "", updated INTEGER NOT NULL)')
+            db.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL)')
+            db.execute('INSERT INTO conversations VALUES (?, ?, ?, ?)', ('legacy', 'Old chat', 'Question', 1))
+            db.executemany('INSERT INTO messages(conversation_id, role, content) VALUES (?, ?, ?)', [('legacy', 'user', 'Question'), ('legacy', 'assistant', 'Old answer')])
+            db.commit(); db.close()
+            store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            chat = workspace.get('legacy'); self.assertIsNone(chat.snapshot()['preferred_model'])
+            self.assertEqual(chat.snapshot()['messages'][-1], {'role': 'assistant', 'content': 'Old answer'})
+            chat.set_model('model-a')
+            with patch('agentpilot.chat.chat_text', return_value='New answer'):
+                chat.send('model-a', 'Follow up')
+                self.wait_for(lambda: chat.snapshot()['status'] == 'idle')
+            branch = workspace.fork('legacy', 3)
+            workspace.get(branch).set_model('model-b')
+            self.assertEqual(chat.snapshot()['preferred_model'], 'model-a')
+            backup = store.backup()
+            store.restore(backup)
+            legacy_backup = {'format': 'agentpilot-history', 'version': 1, 'conversations': [{'title': None, 'messages': [{'role': 'user', 'content': 'Older backup'}]}], 'recipes': []}
+            store.restore(legacy_backup)
+            store.close(); store = HistoryStore(path); workspace = ChatWorkspace(store=store)
+            self.assertEqual(workspace.get(branch).snapshot()['preferred_model'], 'model-b')
+            self.assertEqual(workspace.get(branch).snapshot()['messages'][-1]['model'], 'model-a')
+            self.assertEqual(workspace.get('legacy').snapshot()['preferred_model'], 'model-a')
+            restored = [workspace.get(row['id']).snapshot() for row in workspace.list()]
+            self.assertTrue(any(item['messages'] and item['messages'][0]['content'] == 'Older backup' for item in restored))
+            self.assertTrue(any(item['preferred_model'] == 'model-a' and item['messages'][-1].get('model') == 'model-a' for item in restored))
+            store.close()
+
     def test_history_refuses_two_companions_using_same_file(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'history.sqlite3'
@@ -224,9 +258,9 @@ class ChatTests(unittest.TestCase):
     def test_failed_answer_save_is_visible_and_cannot_be_silently_followed(self):
         workspace = self.workspace(); chat = workspace.get(workspace.initial_id)
         append = workspace.store.append
-        def fail_answer(conversation_id, role, content, first_prompt=''):
+        def fail_answer(conversation_id, role, content, first_prompt='', **kwargs):
             if role == 'assistant': raise sqlite3.OperationalError('disk full')
-            return append(conversation_id, role, content, first_prompt)
+            return append(conversation_id, role, content, first_prompt, **kwargs)
         with patch.object(workspace.store, 'append', side_effect=fail_answer), patch('agentpilot.chat.chat_text', return_value='Unsaved answer'):
             chat.send('local', 'Question')
             self.wait_for(lambda: chat.snapshot()['status'] == 'error')

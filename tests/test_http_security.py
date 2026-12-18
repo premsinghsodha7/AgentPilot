@@ -78,6 +78,16 @@ class HttpSecurityTests(unittest.TestCase):
             cancel.assert_called_once()
             stop.assert_not_called()
 
+    def test_model_preference_requires_authorized_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        chat = self.server.conversations.get(self.server.conversations.initial_id)
+        body = json.dumps({'id': self.server.conversations.initial_id, 'model': 'local-test'})
+        self.assertEqual(self.request('POST', '/api/conversation/model', {'Origin': origin}, body), 403)
+        self.assertEqual(self.request('POST', '/api/conversation/model', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': self.server.token}, body), 403)
+        self.assertNotEqual(chat.snapshot()['preferred_model'], 'local-test')
+        self.assertEqual(self.request('POST', '/api/conversation/model', {'Origin': origin, 'X-AgentPilot-Token': self.server.token}, body), 200)
+        self.assertEqual(chat.snapshot()['preferred_model'], 'local-test')
+
     def test_revoke_rotates_token_and_invalidates_old_access(self):
         origin = f"http://127.0.0.1:{self.server.server_port}"
         old = self.server.token

@@ -44,6 +44,11 @@ class HistoryStore:
             with self.db:
                 self.db.execute('CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT, first_prompt TEXT NOT NULL DEFAULT "", updated INTEGER NOT NULL)')
                 self.db.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL)')
+                # Existing databases are upgraded in place without rewriting messages.
+                if 'preferred_model' not in {row[1] for row in self.db.execute('PRAGMA table_info(conversations)')}:
+                    self.db.execute('ALTER TABLE conversations ADD COLUMN preferred_model TEXT')
+                if 'model' not in {row[1] for row in self.db.execute('PRAGMA table_info(messages)')}:
+                    self.db.execute('ALTER TABLE messages ADD COLUMN model TEXT')
                 self.db.execute('CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id, id)')
                 self.db.execute('CREATE TABLE IF NOT EXISTS task_recipes (id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, updated INTEGER NOT NULL)')
         except (sqlite3.Error, OSError) as exc:
@@ -82,14 +87,14 @@ class HistoryStore:
     def fork(self, source_id, through):
         new_id = secrets.token_urlsafe(16)
         with self.lock, self.db:
-            source = self.db.execute('SELECT title, first_prompt FROM conversations WHERE id = ?', (source_id,)).fetchone()
+            source = self.db.execute('SELECT title, first_prompt, preferred_model FROM conversations WHERE id = ?', (source_id,)).fetchone()
             if source is None: raise ValueError('Conversation not found.')
-            rows = self.db.execute('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id LIMIT ?', (source_id, through + 1)).fetchall()
+            rows = self.db.execute('SELECT role, content, model FROM messages WHERE conversation_id = ? ORDER BY id LIMIT ?', (source_id, through + 1)).fetchall()
             if len(rows) != through + 1: raise ValueError('Message no longer exists.')
             title = ('Branch: ' + (source[0] or source[1] or 'Conversation'))[:80]
-            first_prompt = next((' '.join(content.split())[:60] for role, content in rows if role == 'user'), '')
-            self.db.execute('INSERT INTO conversations(id, title, first_prompt, updated) VALUES (?, ?, ?, ?)', (new_id, title, first_prompt, time.time_ns()))
-            self.db.executemany('INSERT INTO messages(conversation_id, role, content) VALUES (?, ?, ?)', [(new_id, role, content) for role, content in rows])
+            first_prompt = next((' '.join(content.split())[:60] for role, content, _model in rows if role == 'user'), '')
+            self.db.execute('INSERT INTO conversations(id, title, first_prompt, updated, preferred_model) VALUES (?, ?, ?, ?, ?)', (new_id, title, first_prompt, time.time_ns(), source[2]))
+            self.db.executemany('INSERT INTO messages(conversation_id, role, content, model) VALUES (?, ?, ?, ?)', [(new_id, role, content, model) for role, content, model in rows])
         return new_id
 
     def list(self):
@@ -98,10 +103,10 @@ class HistoryStore:
 
     def read(self, conversation_id):
         with self.lock:
-            row = self.db.execute('SELECT first_prompt FROM conversations WHERE id = ?', (conversation_id,)).fetchone()
+            row = self.db.execute('SELECT first_prompt, preferred_model FROM conversations WHERE id = ?', (conversation_id,)).fetchone()
             if row is None: raise ValueError('Conversation not found.')
-            messages = [{'role': role, 'content': content} for role, content in self.db.execute('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id', (conversation_id,))]
-            return row[0], messages
+            messages = [{'role': role, 'content': content, **({'model': model} if model else {})} for role, content, model in self.db.execute('SELECT role, content, model FROM messages WHERE conversation_id = ? ORDER BY id', (conversation_id,))]
+            return row[0], messages, row[1]
 
     def search(self, query):
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:
@@ -115,11 +120,16 @@ class HistoryStore:
                 ORDER BY c.updated DESC''', (term, term, term))
             return [row[0] for row in rows]
 
-    def append(self, conversation_id, role, content, first_prompt=''):
+    def append(self, conversation_id, role, content, first_prompt='', model=None, preferred_model=None):
         with self.lock, self.db:
-            updated = self.db.execute('UPDATE conversations SET first_prompt = CASE WHEN first_prompt = "" THEN ? ELSE first_prompt END, updated = ? WHERE id = ?', (first_prompt, time.time_ns(), conversation_id))
+            updated = self.db.execute('UPDATE conversations SET first_prompt = CASE WHEN first_prompt = "" THEN ? ELSE first_prompt END, preferred_model = COALESCE(?, preferred_model), updated = ? WHERE id = ?', (first_prompt, preferred_model, time.time_ns(), conversation_id))
             if not updated.rowcount: raise ValueError('Conversation not found.')
-            self.db.execute('INSERT INTO messages(conversation_id, role, content) VALUES (?, ?, ?)', (conversation_id, role, content))
+            self.db.execute('INSERT INTO messages(conversation_id, role, content, model) VALUES (?, ?, ?, ?)', (conversation_id, role, content, model))
+
+    def set_model(self, conversation_id, model):
+        with self.lock, self.db:
+            updated = self.db.execute('UPDATE conversations SET preferred_model = ? WHERE id = ?', (model, conversation_id))
+            if not updated.rowcount: raise ValueError('Conversation not found.')
 
     def rename(self, conversation_id, title):
         with self.lock, self.db:
@@ -164,9 +174,9 @@ class HistoryStore:
     def backup(self):
         with self.lock:
             conversations = []
-            for row in self.db.execute('SELECT id, title FROM conversations ORDER BY updated'):
-                messages = [{'role': role, 'content': content} for role, content in self.db.execute('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id', (row[0],))]
-                conversations.append({'title': row[1], 'messages': messages})
+            for row in self.db.execute('SELECT id, title, preferred_model FROM conversations ORDER BY updated'):
+                messages = [{'role': role, 'content': content, **({'model': model} if model else {})} for role, content, model in self.db.execute('SELECT role, content, model FROM messages WHERE conversation_id = ? ORDER BY id', (row[0],))]
+                conversations.append({'title': row[1], 'preferred_model': row[2], 'messages': messages})
             recipes = [{'name': row[0], 'instructions': row[1]} for row in self.db.execute('SELECT name, instructions FROM task_recipes ORDER BY updated')]
             return {'format': 'agentpilot-history', 'version': 1, 'conversations': conversations, 'recipes': recipes}
 
@@ -179,15 +189,19 @@ class HistoryStore:
         cleaned = []
         for conversation in conversations:
             if not isinstance(conversation, dict): raise ValueError('Invalid conversation in backup.')
-            title, messages = conversation.get('title'), conversation.get('messages')
+            title, messages, preferred_model = conversation.get('title'), conversation.get('messages'), conversation.get('preferred_model')
             if title is not None and (not isinstance(title, str) or len(title) > 80): raise ValueError('Invalid conversation title in backup.')
+            if preferred_model is not None and (not isinstance(preferred_model, str) or not 1 <= len(preferred_model.strip()) <= 100): raise ValueError('Invalid model in backup.')
             if not isinstance(messages, list) or len(messages) > 100000: raise ValueError('Invalid messages in backup.')
             checked = []
             for row in messages:
                 if not isinstance(row, dict) or row.get('role') not in ('user', 'assistant') or not isinstance(row.get('content'), str) or len(row['content']) > 6000:
                     raise ValueError('Invalid message in backup.')
-                checked.append((row['role'], row['content']))
-            cleaned.append((title, checked))
+                model = row.get('model')
+                if model is not None and (row['role'] != 'assistant' or not isinstance(model, str) or not 1 <= len(model.strip()) <= 100):
+                    raise ValueError('Invalid message model in backup.')
+                checked.append((row['role'], row['content'], model))
+            cleaned.append((title, checked, preferred_model))
         clean_recipes = []
         for recipe in recipes:
             if not isinstance(recipe, dict): raise ValueError('Invalid recipe in backup.')
@@ -196,11 +210,11 @@ class HistoryStore:
                 raise ValueError('Invalid recipe in backup.')
             clean_recipes.append((' '.join(name.split()), instructions.strip()))
         with self.lock, self.db:
-            for title, messages in cleaned:
+            for title, messages, preferred_model in cleaned:
                 conversation_id = secrets.token_urlsafe(16)
-                first = next((' '.join(content.split())[:60] for role, content in messages if role == 'user'), '')
-                self.db.execute('INSERT INTO conversations(id, title, first_prompt, updated) VALUES (?, ?, ?, ?)', (conversation_id, title, first, time.time_ns()))
-                self.db.executemany('INSERT INTO messages(conversation_id, role, content) VALUES (?, ?, ?)', [(conversation_id, role, content) for role, content in messages])
+                first = next((' '.join(content.split())[:60] for role, content, _model in messages if role == 'user'), '')
+                self.db.execute('INSERT INTO conversations(id, title, first_prompt, updated, preferred_model) VALUES (?, ?, ?, ?, ?)', (conversation_id, title, first, time.time_ns(), preferred_model))
+                self.db.executemany('INSERT INTO messages(conversation_id, role, content, model) VALUES (?, ?, ?, ?)', [(conversation_id, role, content, model) for role, content, model in messages])
             for name, instructions in clean_recipes:
                 self.db.execute('INSERT INTO task_recipes VALUES (?, ?, ?, ?)', (secrets.token_urlsafe(16), name, instructions, time.time_ns()))
         return {'conversations': len(cleaned), 'recipes': len(clean_recipes)}

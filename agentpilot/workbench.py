@@ -578,6 +578,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.conversations.get(body.get("id")).send(body.get("model"), body.get("message"))
             elif path == "/api/conversation/retry":
                 self.server.conversations.get(body.get("id")).retry(body.get("model"))
+            elif path == "/api/conversation/model":
+                self.server.conversations.get(body.get("id")).set_model(body.get("model"))
             elif path == "/api/conversation/stop":
                 self.server.conversations.get(body.get("id")).stop_response()
             elif path == "/api/conversation/rename":
