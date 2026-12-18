@@ -3,10 +3,24 @@ import threading
 import time
 from unittest.mock import patch
 
-from agentpilot.workbench import Session, repeats_last_execution, remember_task, task_memory_feedback
+from agentpilot.workbench import Session, repeats_last_execution, remember_task, task_memory_feedback, validate_criteria
 
 
 class SessionTests(unittest.TestCase):
+    def test_checklist_validation_and_stale_review(self):
+        for bad in (None, [''], ['x' * 161], ['ok'] * 9, [1], 'not a list'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError): validate_criteria(bad)
+        self.assertEqual(validate_criteria(['  Review the title  ']), [{'text': 'Review the title', 'reviewed': False}])
+        session = Session(); session.run_id = 3
+        session.state.update(status='approval', criteria=validate_criteria(['Review the title']))
+        for run, index, checked in [(2, 0, True), (3, 1, True), (3, 0, 1)]:
+            with self.assertRaises(ValueError): session.review_criterion(run, index, checked)
+        session.review_criterion(3, 0, True)
+        self.assertTrue(session.snapshot()['criteria'][0]['reviewed'])
+        self.assertIsNone(session.answer)
+        session.review_criterion(3, 0, False)
+        self.assertFalse(session.snapshot()['criteria'][0]['reviewed'])
+
     def test_followup_memory_is_bounded_and_marked_unverified(self):
         memory = []
         for index in range(8):
@@ -49,15 +63,20 @@ class SessionTests(unittest.TestCase):
             self.fail('Session did not reach expected state')
         modules = {'playwright': SimpleNamespace(), 'playwright.sync_api': SimpleNamespace(sync_playwright=lambda: Driver())}
         with patch.dict('sys.modules', modules), patch('agentpilot.workbench.propose', side_effect=model):
-            session.start({'url': 'https://example.com', 'hosts': ['example.com'], 'task': 'Read the page', 'control_hints': False})
+            session.start({'url': 'https://example.com', 'hosts': ['example.com'], 'task': 'Read the page', 'control_hints': False, 'criteria': ['Find the title']})
             wait_for(lambda: session.snapshot()['status'] == 'approval')
+            self.assertIn('Find the title', seen[0][2])
+            self.assertIn('"reviewed": false', seen[0][2])
             session.decide(True, 1, session.run_id)
             wait_for(lambda: session.snapshot()['status'] == 'finished')
+            session.review_criterion(session.run_id, 0, True)
             session.followup('Verify the report', session.run_id)
             wait_for(lambda: len(seen) == 2 and session.snapshot()['status'] == 'approval')
             self.assertIn('Read the page', seen[1][2])
             self.assertIn('Initial claim', seen[1][2])
             self.assertIn('untrusted context', seen[1][2])
+            self.assertIn('"reviewed": true', seen[1][2])
+            self.assertIn('not proof of completion', seen[1][2])
             self.assertEqual(session.snapshot()['previous_tasks'][0]['status'], 'finished')
             session.decide(True, 1, session.run_id)
             wait_for(lambda: session.snapshot()['status'] == 'finished')

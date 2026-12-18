@@ -71,10 +71,27 @@ def task_memory_feedback(previous):
             + json.dumps(previous, ensure_ascii=False))
 
 
+def validate_criteria(value):
+    if not isinstance(value, list) or len(value) > 8 or any(not isinstance(item, str) or not item.strip() or len(item.strip()) > 160 for item in value):
+        raise ValueError('Use up to eight non-empty success criteria, each at most 160 characters.')
+    return [{'text': item.strip(), 'reviewed': False} for item in value]
+
+
+def criteria_feedback(criteria):
+    if not criteria:
+        return ''
+    return (' User-provided session success criteria follow. Review relevant criteria against the current page; '
+            'the human-reviewed marks are not proof of completion and may change. '
+            'For a follow-up, focus on the current request. Distinguish what is visible on the current page from '
+            'earlier actions, reports, and human marks. Never claim that an earlier page is currently visible or '
+            'that its state was verified from this screenshot; say when the present view cannot establish it. '
+            + json.dumps(criteria, ensure_ascii=False))
+
+
 class Session:
     def __init__(self):
         self.lock = threading.Condition()
-        self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "task": None, "model": None, "action": None, "controls": [], "screenshot": None, "url": None, "events": [], "audit": [], "previous_tasks": []}
+        self.state = {"status": "idle", "message": "Ready to start.", "step": 0, "max_steps": 12, "task": None, "model": None, "action": None, "controls": [], "screenshot": None, "url": None, "events": [], "audit": [], "previous_tasks": [], "criteria": []}
         self.answer = None
         self.pending_task = None
         self.resume_requested = False
@@ -105,6 +122,7 @@ class Session:
         model = body.get("model", "qwen3.5:4b")
         max_steps = body.get("max_steps", 12)
         control_hints = body.get("control_hints", True)
+        criteria = validate_criteria(body.get('criteria', []))
         if not isinstance(hosts, list) or not 1 <= len(hosts) <= 10 or any(not isinstance(h, str) or not h or len(h) > 253 for h in hosts):
             raise ValueError("Provide one to ten exact allowed hosts.")
         hosts = {h.lower().strip().rstrip(".") for h in hosts}
@@ -125,8 +143,17 @@ class Session:
             self.pending_task = None
             self.retry_guidance = ""
             self.run_id += 1
-            self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "task": task.strip(), "model": model, "action": None, "controls": [], "screenshot": None, "url": None, "events": [], "audit": [], "previous_tasks": []}
+            self.state = {"status": "starting", "message": "Opening an isolated browser.", "step": 0, "max_steps": max_steps, "task": task.strip(), "model": model, "action": None, "controls": [], "screenshot": None, "url": None, "events": [], "audit": [], "previous_tasks": [], "criteria": criteria}
         threading.Thread(target=self.run, args=(url, task, hosts, model, max_steps, control_hints), daemon=True).start()
+
+    def review_criterion(self, run_id, index, reviewed):
+        if type(run_id) is not int or type(index) is not int or type(reviewed) is not bool:
+            raise ValueError('Invalid checklist update.')
+        with self.lock:
+            rows = self.state['criteria']
+            if self.run_id != run_id or self.state['status'] in {'idle', 'stopped', 'stopping', 'error'} or not 0 <= index < len(rows):
+                raise ValueError('This checklist is no longer active.')
+            self.state['criteria'] = [dict(row, reviewed=reviewed) if i == index else row for i, row in enumerate(rows)]
 
     def decide(self, approved, step, run_id, guidance="", target_id=None):
         if not isinstance(guidance, str) or len(guidance) > 500:
@@ -285,7 +312,9 @@ class Session:
                             image = page.screenshot(type="png", animations="disabled")
                             controls = visible_controls(page) if control_hints else []
                             self.update(status="thinking", message="The local model is inspecting the page.", step=step, screenshot=base64.b64encode(image).decode(), url=last_url, action=None, controls=controls)
-                            memory = task_memory_feedback(previous_tasks)
+                            with self.lock:
+                                checklist = list(self.state['criteria'])
+                            memory = task_memory_feedback(previous_tasks) + criteria_feedback(checklist)
                             feedback, next_feedback = memory + next_feedback, ""
                             step_feedback = feedback.removeprefix(memory)
                             reconsidered = False
@@ -583,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 if type(body.get("approved")) is not bool or type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid decision.")
                 self.server.session.decide(body["approved"], body["step"], body["run_id"], body.get("guidance", ""), body.get("target_id"))
+            elif path == "/api/criterion/review":
+                self.server.session.review_criterion(body.get('run_id'), body.get('index'), body.get('reviewed'))
             elif path == "/api/stop":
                 self.server.session.stop()
             elif path == "/api/followup":
