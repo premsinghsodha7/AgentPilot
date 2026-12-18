@@ -1,8 +1,8 @@
 const commands={unix:`python3 -m venv ~/.agentpilot/companion-venv
-~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/146920dee1a50515baa2e91a78f6abc2c72a2097.zip
+~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/9ebfd8281e295121e5fb700f69fad485193d4ab4.zip
 ~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium
 ~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,windows:`py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"
-& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/146920dee1a50515baa2e91a78f6abc2c72a2097.zip
+& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/9ebfd8281e295121e5fb700f69fad485193d4ab4.zip
 & "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium
 & "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`};
 const output=document.getElementById('commands'),choice=document.getElementById('platform'),copy=document.getElementById('copy');function update(){output.textContent=commands[choice.value]}choice.addEventListener('change',update);copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(output.textContent);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy commands',2000)}catch{copy.textContent='Select and copy the commands'}});update();
