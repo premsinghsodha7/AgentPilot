@@ -56,7 +56,7 @@ class ModelComparison:
                     elapsed = time.perf_counter() - start
                     answer = data.get('message', {}).get('content', '')
                     if not isinstance(answer, str): raise ValueError('Invalid model answer.')
-                    cases.append({'name': name, 'answer': answer[:120], 'passed': answer.strip().strip('.!').upper() == expected.upper(), 'seconds': round(elapsed, 3)})
+                    cases.append({'name': name, 'answer': answer[:120], 'passed': answer.strip() == expected, 'seconds': round(elapsed, 3)})
                 with self.lock:
                     if self.cancelled or self.generation != generation: break
                 try:

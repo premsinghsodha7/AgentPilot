@@ -40,3 +40,14 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError): comparison.start(['a', 'b'], True)
             release.set(); self.wait_for(lambda: comparison.snapshot()['status'] == 'idle')
         self.assertEqual(calls, ['/api/chat']); self.assertEqual(comparison.snapshot()['results'], [])
+
+    def test_exact_match_rejects_changed_case_and_punctuation(self):
+        comparison = ModelComparison()
+        def request(path, payload=None, timeout=180):
+            if path == '/api/ps': return {'models': []}
+            prompt = payload['messages'][0]['content']
+            return {'message': {'content': '5.' if '2 + 3' in prompt else 'ready'}}
+        with patch('agentpilot.benchmark.require_downloaded_model'), patch('agentpilot.benchmark._request', side_effect=request):
+            comparison.start(['a', 'b'], True)
+            self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
+        self.assertTrue(all(not case['passed'] for model in comparison.snapshot()['results'] for case in model['cases']))
