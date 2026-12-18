@@ -39,6 +39,12 @@ For the terminal interface, run `agentpilot --url https://example.com --allow-ho
 
 The prompt, local history, reusable task recipe and review ideas draw on patterns in [Libre WebUI](https://github.com/libre-webui/libre-webui), [Open WebUI](https://github.com/open-webui/open-webui), and [Browser Use](https://github.com/browser-use/browser-use-pi). AgentPilot implements its own interface and retains its supervised action model. Markdown is rendered with locally bundled [Marked](https://github.com/markedjs/marked) and sanitized with [DOMPurify](https://github.com/cure53/DOMPurify); their licenses are included in `agentpilot/web/vendor/`.
 
+## Local project questions and public checkout
+
+In the conversation composer, **Project files · read-only** lets you explicitly choose a local folder, preview a small source file and attach it to a message for the selected Ollama model. The file contents become part of the unencrypted chat history when sent. The folder picker does not edit files and filters hidden paths, but review for secrets yourself.
+
+The optional public GitHub checkout flow uses installed Git and requires a separate confirmation of the normalized repository URL and a new destination. It disables Git credential helpers, global/system configuration, hooks, redirects and submodule recursion, and does not run the repository's code. It does not support private repositories or authenticated checkout. It may leave a partial folder on failure and may continue if the companion disconnects after it starts. The resulting folder must be selected separately for read-only questions. The flow has been tested with a mocked Git process, not a network checkout. See [coding workspace research](docs/coding-workspace-research.md) for private access and MCP constraints.
+
 ## Local history and backups
 
 Chat history and saved task recipes are stored in `~/.agentpilot/conversations.sqlite3` on macOS and Linux, or `%LOCALAPPDATA%\AgentPilot\conversations.sqlite3` on Windows. `AGENTPILOT_HOME` overrides the directory. The database is **not encrypted**; on Unix the file is restricted to the current user where the filesystem supports permissions. Protect your account and backups accordingly. Chat messages from older versions that only existed in memory cannot be recovered after their old companion stops; export them before upgrading.

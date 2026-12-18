@@ -22,6 +22,18 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
             capture.assert_called_once_with('before', True)
 
+    def test_checkout_requires_token_and_matching_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'url': 'https://github.com/example/project', 'parent': '/tmp'})
+        self.assertEqual(self.request('GET', '/api/checkout'), 404)
+        with patch.object(self.server.checkout, 'prepare', return_value={'id': 'test'}) as prepare:
+            self.assertEqual(self.request('POST', '/api/checkout/prepare', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/checkout/prepare', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            prepare.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/checkout/prepare', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            prepare.assert_called_once()
+
     @classmethod
     def setUpClass(cls):
         cls.server = WorkbenchServer(("127.0.0.1", 0), Handler, history_path=':memory:')
@@ -170,6 +182,8 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(request('GET', '/api/state', remote)[0], 200)
             self.assertEqual(request('GET', '/api/snapshots', remote)[0], 404)
             self.assertEqual(request('POST', '/api/snapshots/capture', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
+            self.assertEqual(request('GET', '/api/checkout', remote)[0], 404)
+            self.assertEqual(request('POST', '/api/checkout/prepare', remote, json.dumps({'url': 'https://github.com/example/project', 'parent': '/tmp'}))[0], 400)
             self.assertEqual(request('POST', '/api/stop', remote, '{}')[0], 200)
             with patch.object(server.desktop, 'start') as start, patch.object(server.desktop, 'decide') as decide:
                 body = json.dumps({'task': 'Test only', 'model': 'local', 'consent': True})

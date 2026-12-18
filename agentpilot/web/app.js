@@ -15,6 +15,7 @@ let checklistKey = '';
 const checklistPending = new Set();
 let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scrollRequested = false;
 let projectFiles = [], projectGeneration = 0;
+let checkoutPlan = null, checkoutTimer = null;
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
 let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
 const conversationDrafts = new Map();
@@ -129,6 +130,31 @@ $('attachProjectFile').addEventListener('click', async () => {
     $('contextName').textContent = attachedContext.name; $('contextDetails').textContent = `${text.length.toLocaleString()} characters · ready to include`; $('contextPreview').textContent = text;
     $('contextCard').hidden = false; $('projectPanel').open = false; $('projectStatus').textContent = 'File attached to the draft. Review it before sending.';
   } catch (err) { if (generation === projectGeneration && epoch === conversationEpoch && contextVersion === contextGeneration) $('projectStatus').textContent = err.message; }
+});
+function resetCheckoutReview() {
+  checkoutPlan = null; $('checkoutReview').hidden = true; $('checkoutConsent').checked = false;
+}
+for (const id of ['githubUrl', 'checkoutParent']) $(id).addEventListener('input', resetCheckoutReview);
+$('prepareCheckout').addEventListener('click', async () => {
+  resetCheckoutReview();
+  try {
+    checkoutPlan = await api('/api/checkout/prepare', {url: $('githubUrl').value, parent: $('checkoutParent').value});
+    $('checkoutPlan').textContent = `Source: ${checkoutPlan.url} · New folder: ${checkoutPlan.destination}`;
+    $('checkoutReview').hidden = false; $('checkoutStatus').textContent = 'Review the source and destination before continuing.';
+  } catch (err) { $('checkoutStatus').textContent = err.message; }
+});
+async function pollCheckout() {
+  try {
+    const state = await api('/api/checkout'); $('checkoutStatus').textContent = state.message;
+    if (state.status === 'running') checkoutTimer = setTimeout(pollCheckout, 1500);
+    else { $('prepareCheckout').disabled = false; $('startCheckout').disabled = false; }
+  } catch (err) { $('checkoutStatus').textContent = err.message; }
+}
+$('startCheckout').addEventListener('click', async () => {
+  if (!checkoutPlan || !$('checkoutConsent').checked) { $('checkoutStatus').textContent = 'Confirm the displayed checkout first.'; return; }
+  $('startCheckout').disabled = true; $('prepareCheckout').disabled = true;
+  try { await api('/api/checkout/start', {id: checkoutPlan.id, consent: true}); resetCheckoutReview(); clearTimeout(checkoutTimer); await pollCheckout(); }
+  catch (err) { $('checkoutStatus').textContent = err.message; $('startCheckout').disabled = false; $('prepareCheckout').disabled = false; }
 });
 $('contextFile').addEventListener('change', async event => {
   const file = event.target.files?.[0]; clearContext(); $('composerError').textContent = '';

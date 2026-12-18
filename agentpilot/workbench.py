@@ -27,6 +27,7 @@ from .model import downloaded_models, propose
 from .policy import allowed_url, validate_action
 from .system_info import system_capacity
 from .vision import SnapshotSession
+from .checkout import Checkout
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
@@ -480,11 +481,13 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.download = ModelDownload()
         self.desktop = DesktopSession(enabled=desktop_enabled)
         self.snapshots = SnapshotSession(enabled=desktop_enabled)
+        self.checkout = Checkout()
         self.mode_lock = threading.Lock()
         self.auth_lock = threading.Lock()
 
     def server_close(self):
         super().server_close()
+        self.checkout.revoke()
         self.snapshots.clear()
         self.conversations.stop_all()
         self.conversations.store.close()
@@ -563,6 +566,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, state); return
         if path == "/api/snapshots" and self.local_host() and self.authorized():
             self.send(200, self.server.snapshots.snapshot()); return
+        if path == "/api/checkout" and self.local_host() and self.authorized():
+            self.send(200, self.server.checkout.snapshot()); return
         if path == "/api/catalog" and self.authorized():
             try:
                 self.send(200, {"models": search_catalog(parse_qs(urlsplit(self.path).query).get("search", [""])[0])})
@@ -634,6 +639,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/snapshots/clear":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.clear()
+            elif path == "/api/checkout/prepare":
+                if not self.local_host(): raise ValueError('Checkout is available only on this computer.')
+                result.update(self.server.checkout.prepare(body.get('url'), body.get('parent')))
+            elif path == "/api/checkout/start":
+                if not self.local_host(): raise ValueError('Checkout is available only on this computer.')
+                self.server.checkout.start(body.get('id'), body.get('consent'))
             elif path == "/api/decision":
                 if type(body.get("approved")) is not bool or type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid decision.")
@@ -700,6 +711,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.desktop.stop()
                 self.server.desktop.clear_evidence()
                 self.server.snapshots.clear()
+                self.server.checkout.revoke()
                 if self.server.mobile_origin: self.server.mobile_token = secrets.token_urlsafe(32)
                 self.server.token = secrets.token_urlsafe(32)
                 print(f"New private local URL: http://127.0.0.1:{self.server.server_port}/#{self.server.token}", flush=True)
