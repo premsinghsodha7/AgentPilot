@@ -10,7 +10,7 @@ from .ocr import run_ocr
 
 
 class SnapshotSession:
-    """Short-lived screenshots and read-only analysis; nothing is written to disk."""
+    """Short-lived snapshots and read-only analysis; capture libraries may use temporary files."""
     def __init__(self, enabled=False):
         self.enabled = enabled
         self.lock = threading.Lock()

@@ -1189,10 +1189,10 @@ $('taskResume').addEventListener('click', async () => {
   catch (err) { $('taskError').textContent = err.message; }
 });
 let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0, ocrUiEpoch = 0, ocrKey = '', currentOcr = null;
-let pixelDiffBefore = null, pixelDiffAfter = null;
+let pixelDiffBefore = null, pixelDiffAfter = null, ocrReadings = {};
 function discardSnapshotView() {
   snapshotUiEpoch++; pixelDiffEpoch++; ocrUiEpoch++; ocrKey = ''; currentOcr = null; clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
-  pixelDiffBefore = null; pixelDiffAfter = null;
+  pixelDiffBefore = null; pixelDiffAfter = null; ocrReadings = {};
   for (const slot of ['before', 'after']) { $(`${slot}Preview`).hidden = true; $(`${slot}Image`).removeAttribute('src'); }
   $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
   $('compareSnapshotPixels').disabled = true; $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
@@ -1200,6 +1200,8 @@ function discardSnapshotView() {
   $('ocrCanvas').hidden = true; $('ocrCanvas').width = 0; $('ocrCanvas').height = 0;
   $('ocrText').hidden = true; $('ocrText').textContent = ''; $('ocrAttach').hidden = true; $('ocrConsent').checked = false; $('ocrFilter').value = '';
   $('ocrStatus').textContent = 'Choose a captured snapshot.';
+  $('ocrCompare').disabled = true; $('ocrCompareResult').hidden = true; $('ocrCompareResult').textContent = '';
+  $('ocrCompareStatus').textContent = 'Run OCR separately on both snapshots to compare recognized words.';
   if (attachedContext?.name === 'Untrusted OCR text from a local snapshot') clearContext();
 }
 async function renderOcr(result, images) {
@@ -1228,13 +1230,20 @@ function renderSnapshots(state) {
   const before = state.images?.before || null, after = state.images?.after || null;
   if (before !== pixelDiffBefore || after !== pixelDiffAfter) {
     pixelDiffEpoch++; pixelDiffBefore = before; pixelDiffAfter = after;
+    ocrReadings = {}; $('ocrCompareResult').hidden = true; $('ocrCompareResult').textContent = '';
+    $('ocrCompareStatus').textContent = 'Run OCR separately on both snapshots to compare recognized words.';
     $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
     $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
   }
   $('compareSnapshotPixels').disabled = !before || !after;
   const nextOcrKey = JSON.stringify(state.ocr || null);
-  if (nextOcrKey !== ocrKey) { ocrKey = nextOcrKey; currentOcr = state.ocr; renderOcr(state.ocr, state.images); }
+  if (nextOcrKey !== ocrKey) {
+    ocrKey = nextOcrKey; currentOcr = state.ocr;
+    if (state.ocr && state.images?.[state.ocr.slot]) ocrReadings[state.ocr.slot] = state.ocr;
+    renderOcr(state.ocr, state.images);
+  }
   $('ocrStart').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
+  $('ocrCompare').disabled = !ocrReadings.before || !ocrReadings.after || ['ocr', 'thinking', 'capturing'].includes(state.status);
   if (state.status === 'ocr') $('ocrStatus').textContent = 'Recognizing text locally with Tesseract…';
   else if (state.status === 'error' && !state.ocr) $('ocrStatus').textContent = state.message;
   for (const slot of ['before', 'after']) {
@@ -1306,11 +1315,20 @@ $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspa
 window.addEventListener('pagehide', discardSnapshotView);
 $('ocrStart').addEventListener('click', async () => {
   if (!$('ocrConsent').checked) { $('ocrStatus').textContent = 'Confirm local OCR on this snapshot first.'; return; }
+  delete ocrReadings[$('ocrSlot').value]; ocrKey = ''; currentOcr = null; renderOcr(null, {});
+  $('ocrCompare').disabled = true; $('ocrCompareResult').hidden = true; $('ocrCompareResult').textContent = '';
   snapshotUiEpoch++; clearTimeout(snapshotPollTimer); $('ocrStart').disabled = true;
   try { await api('/api/snapshots/ocr', {slot: $('ocrSlot').value, consent: true}); await refreshSnapshots(); }
   catch (err) { $('ocrStatus').textContent = err.message; $('ocrStart').disabled = false; }
 });
 $('ocrFilter').addEventListener('input', () => { if (currentOcr) renderOcr(currentOcr, {before: pixelDiffBefore, after: pixelDiffAfter}); });
+$('ocrCompare').addEventListener('click', () => {
+  if (!ocrReadings.before || !ocrReadings.after) return;
+  const diff = AgentPilotOcrDiff.compare(ocrReadings.before.words.map(word => word.text), ocrReadings.after.words.map(word => word.text));
+  $('ocrCompareResult').textContent = `Removed words: ${diff.removed.join(' ') || '(none)'}\nAdded words: ${diff.added.join(' ') || '(none)'}`;
+  $('ocrCompareResult').hidden = false;
+  $('ocrCompareStatus').textContent = 'Word counts only: order and formatting are ignored. OCR may miss text; this does not prove success.';
+});
 $('ocrAttach').addEventListener('click', () => {
   const text = $('ocrText').textContent;
   if (!text.trim() || text.length > 2500) { $('ocrStatus').textContent = 'Recognized text must be nonempty and at most 2,500 characters to attach.'; return; }
