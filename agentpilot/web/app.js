@@ -1188,15 +1188,40 @@ $('taskResume').addEventListener('click', async () => {
   try { await api('/api/resume', {step: current.step, run_id: current.run_id, guidance: current.status === 'model_error' ? $('taskRetryGuidance').value : ''}); $('taskRetryGuidance').value = ''; await pollOnce(); }
   catch (err) { $('taskError').textContent = err.message; }
 });
-let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0;
+let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0, ocrUiEpoch = 0, ocrKey = '', currentOcr = null;
 let pixelDiffBefore = null, pixelDiffAfter = null;
 function discardSnapshotView() {
-  snapshotUiEpoch++; pixelDiffEpoch++; clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
+  snapshotUiEpoch++; pixelDiffEpoch++; ocrUiEpoch++; ocrKey = ''; currentOcr = null; clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
   pixelDiffBefore = null; pixelDiffAfter = null;
   for (const slot of ['before', 'after']) { $(`${slot}Preview`).hidden = true; $(`${slot}Image`).removeAttribute('src'); }
   $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
   $('compareSnapshotPixels').disabled = true; $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
   $('snapshotAnswer').hidden = true; $('snapshotAnswer').textContent = '';
+  $('ocrCanvas').hidden = true; $('ocrCanvas').width = 0; $('ocrCanvas').height = 0;
+  $('ocrText').hidden = true; $('ocrText').textContent = ''; $('ocrAttach').hidden = true; $('ocrConsent').checked = false; $('ocrFilter').value = '';
+  $('ocrStatus').textContent = 'Choose a captured snapshot.';
+  if (attachedContext?.name === 'Untrusted OCR text from a local snapshot') clearContext();
+}
+async function renderOcr(result, images) {
+  const epoch = ++ocrUiEpoch, canvas = $('ocrCanvas'); canvas.hidden = true; canvas.width = 0; canvas.height = 0;
+  $('ocrText').hidden = true; $('ocrText').textContent = ''; $('ocrAttach').hidden = true;
+  if (!result || !images?.[result.slot]) return;
+  const text = result.words.map(word => word.text).join(' ');
+  $('ocrText').textContent = text || 'No text recognized.'; $('ocrText').hidden = false; $('ocrAttach').hidden = !text;
+  const filter = $('ocrFilter').value.trim().toLocaleLowerCase();
+  const highlighted = filter ? result.words.filter(word => word.text.toLocaleLowerCase().includes(filter)) : result.words;
+  $('ocrStatus').textContent = `${result.words.length} words recognized${result.truncated ? ' (first 200 only)' : ''}; ${highlighted.length} highlighted. Review OCR for mistakes before use.`;
+  try {
+    const image = new Image(); image.src = `data:image/png;base64,${images[result.slot]}`; await image.decode();
+    if (epoch !== ocrUiEpoch) return;
+    if (image.naturalWidth !== result.width || image.naturalHeight !== result.height) throw new Error('OCR image size does not match.');
+    const scale = Math.min(1, 1280 / Math.max(result.width, result.height));
+    canvas.width = Math.max(1, Math.round(result.width * scale)); canvas.height = Math.max(1, Math.round(result.height * scale));
+    const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#ff4433'; ctx.lineWidth = 2;
+    for (const word of highlighted) ctx.strokeRect(word.left * scale, word.top * scale, word.width * scale, word.height * scale);
+    canvas.hidden = false;
+  } catch (_) { if (epoch === ocrUiEpoch) $('ocrStatus').textContent = 'Text is available, but the highlight could not be displayed.'; }
 }
 function renderSnapshots(state) {
   $('snapshotStatus').textContent = state.message;
@@ -1207,6 +1232,11 @@ function renderSnapshots(state) {
     $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
   }
   $('compareSnapshotPixels').disabled = !before || !after;
+  const nextOcrKey = JSON.stringify(state.ocr || null);
+  if (nextOcrKey !== ocrKey) { ocrKey = nextOcrKey; currentOcr = state.ocr; renderOcr(state.ocr, state.images); }
+  $('ocrStart').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
+  if (state.status === 'ocr') $('ocrStatus').textContent = 'Recognizing text locally with Tesseract…';
+  else if (state.status === 'error' && !state.ocr) $('ocrStatus').textContent = state.message;
   for (const slot of ['before', 'after']) {
     const data = state.images?.[slot];
     $(`${slot}Preview`).hidden = !data;
@@ -1215,7 +1245,7 @@ function renderSnapshots(state) {
   }
   $('snapshotAnswer').hidden = !state.answer;
   $('snapshotAnswer').textContent = state.answer || '';
-  $('askSnapshot').disabled = state.status === 'thinking' || state.status === 'capturing' || snapshotCaptureTimer !== null;
+  $('askSnapshot').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
 }
 $('compareSnapshotPixels').addEventListener('click', async () => {
   const epoch = ++pixelDiffEpoch, before = pixelDiffBefore, after = pixelDiffAfter;
@@ -1244,7 +1274,7 @@ async function refreshSnapshots() {
   const epoch = snapshotUiEpoch;
   try {
     const state = await api('/api/snapshots'); if (epoch !== snapshotUiEpoch) return; renderSnapshots(state);
-    if (state.status === 'thinking' || state.status === 'capturing') snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
+    if (['ocr', 'thinking', 'capturing'].includes(state.status)) snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
   } catch (err) { $('snapshotStatus').textContent = err.message; }
 }
 function scheduleSnapshot(slot) {
@@ -1252,11 +1282,11 @@ function scheduleSnapshot(slot) {
   if (snapshotCaptureTimer !== null) return;
   snapshotUiEpoch++; pixelDiffEpoch++; $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0; clearTimeout(snapshotPollTimer);
   $('snapshotStatus').textContent = 'Capturing in four seconds. Bring the target window forward; Clear cancels.';
-  $('askSnapshot').disabled = true;
+  $('askSnapshot').disabled = true; $('ocrStart').disabled = true;
   snapshotCaptureTimer = setTimeout(async () => {
     snapshotCaptureTimer = null;
     try { await api('/api/snapshots/capture', {slot, consent: $('snapshotConsent').checked}); await refreshSnapshots(); }
-    catch (err) { $('snapshotStatus').textContent = err.message; $('askSnapshot').disabled = false; }
+    catch (err) { $('snapshotStatus').textContent = err.message; $('askSnapshot').disabled = false; $('ocrStart').disabled = false; }
   }, 4000);
 }
 $('captureBefore').addEventListener('click', () => scheduleSnapshot('before'));
@@ -1274,6 +1304,20 @@ $('askSnapshot').addEventListener('click', async () => {
 });
 $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
 window.addEventListener('pagehide', discardSnapshotView);
+$('ocrStart').addEventListener('click', async () => {
+  if (!$('ocrConsent').checked) { $('ocrStatus').textContent = 'Confirm local OCR on this snapshot first.'; return; }
+  snapshotUiEpoch++; clearTimeout(snapshotPollTimer); $('ocrStart').disabled = true;
+  try { await api('/api/snapshots/ocr', {slot: $('ocrSlot').value, consent: true}); await refreshSnapshots(); }
+  catch (err) { $('ocrStatus').textContent = err.message; $('ocrStart').disabled = false; }
+});
+$('ocrFilter').addEventListener('input', () => { if (currentOcr) renderOcr(currentOcr, {before: pixelDiffBefore, after: pixelDiffAfter}); });
+$('ocrAttach').addEventListener('click', () => {
+  const text = $('ocrText').textContent;
+  if (!text.trim() || text.length > 2500) { $('ocrStatus').textContent = 'Recognized text must be nonempty and at most 2,500 characters to attach.'; return; }
+  clearContext(); attachedContext = {name: 'Untrusted OCR text from a local snapshot', text};
+  $('contextName').textContent = attachedContext.name; $('contextDetails').textContent = `${text.length.toLocaleString()} characters · ready to include`; $('contextPreview').textContent = text;
+  $('contextCard').hidden = false; location.hash = '#conversation'; $('composerError').textContent = 'OCR text attached. Review it before sending.';
+});
 let speechAudio = null, speechStream = null, speechRecorder = null, speechTimer = null, speechPollTimer = null, speechEpoch = 0, speechShowResult = false;
 function stopMicrophone() {
   clearTimeout(speechTimer); speechTimer = null;

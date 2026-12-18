@@ -655,6 +655,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/snapshots/ask":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'))
+            elif path == "/api/snapshots/ocr":
+                if not self.local_host(): raise ValueError('OCR is available only on this computer.')
+                self.server.snapshots.recognize(body.get('slot'), body.get('consent'))
             elif path == "/api/snapshots/use-evidence":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.use_evidence(self.server.desktop.snapshot().get('evidence'), body.get('consent'))

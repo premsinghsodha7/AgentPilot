@@ -24,6 +24,12 @@ class HttpSecurityTests(unittest.TestCase):
             capture.assert_not_called()
             self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
             capture.assert_called_once_with('before', True)
+        with patch.object(self.server.snapshots, 'recognize') as recognize:
+            self.assertEqual(self.request('POST', '/api/snapshots/ocr', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/snapshots/ocr', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            recognize.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/ocr', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            recognize.assert_called_once_with('before', True)
 
     def test_checkout_requires_token_and_matching_origin(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'
@@ -227,6 +233,7 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(request('GET', '/api/state', remote)[0], 200)
             self.assertEqual(request('GET', '/api/snapshots', remote)[0], 404)
             self.assertEqual(request('POST', '/api/snapshots/capture', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
+            self.assertEqual(request('POST', '/api/snapshots/ocr', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('GET', '/api/checkout', remote)[0], 404)
             self.assertEqual(request('GET', '/api/speech', remote)[0], 404)
             self.assertEqual(request('GET', '/api/voice', remote)[0], 404)

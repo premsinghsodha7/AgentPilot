@@ -6,6 +6,7 @@ import urllib.request
 import threading
 
 from .model import require_downloaded_model
+from .ocr import run_ocr
 
 
 class SnapshotSession:
@@ -18,11 +19,13 @@ class SnapshotSession:
         self.status = 'idle'
         self.message = 'Capture a snapshot to begin.'
         self.answer = ''
+        self.ocr_result = None
+        self.ocr_process = None
 
     def snapshot(self):
         with self.lock:
             return {'enabled': self.enabled, 'status': self.status, 'message': self.message,
-                    'answer': self.answer, 'images': {key: base64.b64encode(value).decode('ascii') for key, value in self.images.items()}}
+                    'answer': self.answer, 'ocr': self.ocr_result, 'images': {key: base64.b64encode(value).decode('ascii') for key, value in self.images.items()}}
 
     def capture(self, slot, consent):
         if not self.enabled: raise ValueError('Start the companion with --desktop to capture the screen.')
@@ -33,7 +36,7 @@ class SnapshotSession:
         if not access['supported'] or not access['screen'] or not access['dependency']:
             raise ValueError('Screen Recording permission and the optional desktop dependencies are required.')
         with self.lock:
-            if self.status in ('capturing', 'thinking'): raise ValueError('Wait for the current operation or clear it first.')
+            if self.status in ('capturing', 'thinking', 'ocr'): raise ValueError('Wait for the current operation or clear it first.')
             self.generation += 1; generation = self.generation; self.status = 'capturing'
         try:
             image, _size = NativeDesktop().capture()
@@ -44,14 +47,14 @@ class SnapshotSession:
             raise ValueError('Could not capture a screen snapshot. Check permissions and desktop dependencies.') from exc
         with self.lock:
             if self.generation != generation: return
-            self.images[slot] = image; self.answer = ''; self.status = 'idle'; self.message = f'{slot.title()} snapshot captured. Review it before sending.'
+            self.images[slot] = image; self.answer = ''; self.ocr_result = None; self.status = 'idle'; self.message = f'{slot.title()} snapshot captured. Review it before sending.'
 
     def ask(self, model, question, mode):
         if not isinstance(model, str) or not 1 <= len(model.strip()) <= 100 or not isinstance(question, str) or not 1 <= len(question.strip()) <= 2000:
             raise ValueError('Choose a model and enter a question of up to 2,000 characters.')
         if mode not in ('before', 'after', 'compare'): raise ValueError('Choose a snapshot or comparison.')
         with self.lock:
-            if self.status in ('capturing', 'thinking'): raise ValueError('An operation is already running.')
+            if self.status in ('capturing', 'thinking', 'ocr'): raise ValueError('An operation is already running.')
             slots = ('before', 'after') if mode == 'compare' else (mode,)
             if any(slot not in self.images for slot in slots): raise ValueError('Capture the required snapshots first.')
             images = [self.images[slot] for slot in slots]
@@ -69,8 +72,8 @@ class SnapshotSession:
         if any(not value.startswith(b'\x89PNG\r\n\x1a\n') or len(value) > 8_000_000 for value in images.values()):
             raise ValueError('Action evidence is invalid or too large.')
         with self.lock:
-            if self.status in ('capturing', 'thinking'): raise ValueError('Wait for the current operation or clear it first.')
-            self.generation += 1; self.images = images; self.answer = ''; self.status = 'idle'
+            if self.status in ('capturing', 'thinking', 'ocr'): raise ValueError('Wait for the current operation or clear it first.')
+            self.generation += 1; self.images = images; self.answer = ''; self.ocr_result = None; self.status = 'idle'
             self.message = 'Action evidence loaded. Review both images before sending them to the model.'
 
     def _run(self, generation, model, question, images):
@@ -83,9 +86,37 @@ class SnapshotSession:
             if self.generation != generation: return
             self.answer, self.status, self.message = answer, status, message
 
+    def recognize(self, slot, consent):
+        if not self.enabled or consent is not True: raise ValueError('Confirm local OCR on the selected snapshot first.')
+        if slot not in ('before', 'after'): raise ValueError('Choose one snapshot for OCR.')
+        with self.lock:
+            if self.status in ('capturing', 'thinking', 'ocr'): raise ValueError('Wait for the current operation or clear it first.')
+            if slot not in self.images: raise ValueError('Capture the selected snapshot first.')
+            self.generation += 1; generation = self.generation; image = self.images[slot]
+            self.status, self.ocr_result, self.message = 'ocr', None, 'Recognizing text locally with Tesseract.'
+        threading.Thread(target=self._recognize, args=(generation, slot, image), daemon=True).start()
+
+    def _recognize(self, generation, slot, image):
+        def register(process):
+            with self.lock:
+                if self.generation != generation: return False
+                self.ocr_process = process; return True
+        try:
+            result = run_ocr(image, register); result['slot'] = slot
+            status, message = 'idle', 'OCR is unverified. Review recognized text and highlighted locations.'
+        except Exception as exc:
+            result, status, message = None, 'error', f'OCR failed: {str(exc)[:200]}'
+        with self.lock:
+            if self.generation != generation: return
+            self.ocr_process = None; self.ocr_result, self.status, self.message = result, status, message
+
     def clear(self):
         with self.lock:
-            self.generation += 1; self.images = {}; self.answer = ''; self.status = 'idle'; self.message = 'Snapshots cleared from companion memory.'
+            self.generation += 1
+            try:
+                if self.ocr_process and self.ocr_process.poll() is None: self.ocr_process.terminate()
+            except OSError: pass
+            self.ocr_process = None; self.ocr_result = None; self.images = {}; self.answer = ''; self.status = 'idle'; self.message = 'Snapshots cleared from companion memory.'
 
 
 def ask_snapshots(model, question, images, timeout=180):
