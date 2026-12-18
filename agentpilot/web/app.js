@@ -15,6 +15,8 @@ let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scr
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
 let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
 const conversationDrafts = new Map();
+const instructionDrafts = new Map();
+let displayedInstructionsId = null;
 const runningStates = ['starting', 'thinking', 'approval', 'executing', 'recovering', 'model_error', 'resuming', 'continuing', 'stopping'];
 
 const viewIds = ['conversation', 'browser-workspace', 'model-library', 'desktop-workspace'];
@@ -212,7 +214,7 @@ function regenerateControl(index) {
 }
 $('exportChat').addEventListener('click', () => {
   const messages = chatCurrent?.messages || []; if (!messages.length) return;
-  const markdown = '# AgentPilot conversation\n\n' + messages.map(row => `## ${row.role === 'user' ? 'You' : `Local model${row.model ? ` (${row.model})` : ''}`}\n\n${row.content}\n`).join('\n');
+  const markdown = '# AgentPilot conversation\n\n' + (chatCurrent.instructions ? `## Conversation instructions\n\n${chatCurrent.instructions}\n\n` : '') + messages.map(row => `## ${row.role === 'user' ? 'You' : `Local model${row.model ? ` (${row.model})` : ''}`}\n\n${row.content}\n`).join('\n');
   const url = URL.createObjectURL(new Blob([markdown], {type: 'text/markdown;charset=utf-8'}));
   const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-conversation.md'; document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
@@ -221,6 +223,7 @@ $('exportChat').addEventListener('click', () => {
 function updateComposer() {
   const followup = ['finished', 'limit_reached'].includes(current?.status);
   const isTask = composerMode === 'task';
+  $('chatInstructions').hidden = isTask;
   const sessionActive = followup || runningStates.includes(current?.status);
   $('modeChat').classList.toggle('selected', !isTask); $('modeTask').classList.toggle('selected', isTask);
   $('modeChat').setAttribute('aria-pressed', String(!isTask)); $('modeTask').setAttribute('aria-pressed', String(isTask));
@@ -409,6 +412,14 @@ function renderChat(state) {
   $('retryResponse').hidden = busy || state.messages.at(-1)?.role !== 'user';
   $('exportChat').disabled = !state.messages.length;
   $('chatStatus').textContent = state.message;
+  if (Number.isInteger(state.context_messages)) {
+    const omitted = state.messages.length - state.context_messages;
+    $('contextWindow').textContent = `Context: ${state.context_messages} of ${state.messages.length} saved messages currently fit${omitted ? ` · ${omitted} older message(s) excluded` : ''}. The next request includes at most 19 messages and 20,000 characters; the new message also counts.`;
+    if (displayedInstructionsId !== conversationId || !instructionDrafts.has(conversationId)) {
+      $('instructionText').value = instructionDrafts.get(conversationId) ?? state.instructions ?? '';
+      displayedInstructionsId = conversationId;
+    }
+  } else $('contextWindow').textContent = '';
   applyChatModel();
   updateComposer();
   $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
@@ -433,12 +444,42 @@ function renderChat(state) {
       }));
     }
     actions.append(branchControl(index)); article.append(actions);
+    if (row.role === 'assistant' && index === state.messages.length - 1) {
+      const followups = document.createElement('div'); followups.className = 'reply-followups'; followups.setAttribute('aria-label', 'Suggested follow-up prompts');
+      for (const [label, prompt] of [['Explain simply', 'Explain your previous answer in simpler terms and give one example.'], ['Find gaps', 'Review your previous answer. Identify uncertainties, assumptions, and what should be verified.'], ['Next steps', 'Turn your previous answer into a prioritized, actionable checklist.']]) {
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
+        button.addEventListener('click', () => {
+          const input = $('chatInput'), next = prompt + (input.value.trim() ? '\n\n' + input.value : '');
+          if (next.length > 4000) { $('composerError').textContent = 'The draft is too long for this follow-up.'; return; }
+          composerMode = 'chat'; updateComposer(); applyChatModel(); input.value = next; resizeComposer(); input.focus();
+          $('composerError').textContent = 'Follow-up added to your draft. Review before sending.';
+        });
+        followups.append(button);
+      }
+      article.append(followups);
+    }
     return article;
   }) : [Object.assign(document.createElement('p'), {textContent: 'Start a conversation with an installed Ollama model.'})];
   $('chatMessages').replaceChildren(...rows);
   if (follow) scrollChatToBottom();
   scrollRequested = false; chatPrevious = key; renderedMessageCount = state.messages.length;
 }
+$('instructionText').addEventListener('input', () => {
+  if (conversationId) instructionDrafts.set(conversationId, $('instructionText').value);
+  $('instructionStatus').textContent = 'Unsaved changes stay in this tab until you save.';
+});
+$('saveInstructions').addEventListener('click', async () => {
+  const id = conversationId, epoch = conversationEpoch, instructions = $('instructionText').value;
+  if (!id) return;
+  const button = $('saveInstructions'); button.disabled = true;
+  try {
+    await api('/api/conversation/instructions', {id, instructions});
+    if (instructionDrafts.get(id) === instructions) instructionDrafts.delete(id);
+    const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`);
+    if (epoch === conversationEpoch) { renderChat(state); $('instructionStatus').textContent = instructionDrafts.has(id) ? 'Saved; newer edits are not yet saved.' : 'Saved for future chat requests.'; }
+  } catch (err) { if (epoch === conversationEpoch) $('instructionStatus').textContent = err.message; }
+  finally { button.disabled = false; }
+});
 function renderConversationList() {
   const query = $('conversationSearch').value.trim().toLocaleLowerCase();
   const key = JSON.stringify([conversationList, conversationId, query, conversationSearchIds ? [...conversationSearchIds] : null]);
@@ -478,6 +519,7 @@ async function selectConversation(id) {
   if (!conversationList.some(row => row.id === id)) return;
   if (id !== conversationId) {
     rememberDraft(); conversationId = id; conversationEpoch++; restoreDraft(id);
+    $('instructionStatus').textContent = instructionDrafts.has(id) ? 'Unsaved changes stay in this tab until you save.' : '';
     sessionStorage.setItem('agentpilot-conversation', id);
     chatPrevious = ''; renderedMessageCount = 0; chatCurrent = null;
     renderChat({messages: [], status: 'idle', message: 'Opening conversation…'});
@@ -562,7 +604,7 @@ $('cancelClearConversations').addEventListener('click', () => { $('clearConversa
 $('confirmClearConversations').addEventListener('click', async () => {
   try {
     const result = await api('/api/conversations/clear', {});
-    conversationDrafts.clear(); conversationId = null; conversationEpoch++; clearContext(); $('chatInput').value = ''; resizeComposer();
+    conversationDrafts.clear(); instructionDrafts.clear(); conversationId = null; conversationEpoch++; clearContext(); $('chatInput').value = ''; resizeComposer();
     sessionStorage.removeItem('agentpilot-conversation'); conversationList = (await api('/api/conversations')).conversations;
     await selectConversation(result.id);
   } catch (err) { $('chatStatus').textContent = err.message; }
@@ -637,7 +679,7 @@ $('cancelDeleteConversation').addEventListener('click', () => { $('deleteConvers
 $('confirmDeleteConversation').addEventListener('click', async () => {
   const id = conversationId;
   try {
-    const result = await api('/api/conversation/delete', {id}); conversationDrafts.delete(id);
+    const result = await api('/api/conversation/delete', {id}); conversationDrafts.delete(id); instructionDrafts.delete(id);
     if (conversationId === id) { conversationId = null; conversationEpoch++; clearContext(); $('chatInput').value = ''; }
     conversationList = (await api('/api/conversations')).conversations; await selectConversation(result.id);
   } catch (err) { $('chatStatus').textContent = err.message; }

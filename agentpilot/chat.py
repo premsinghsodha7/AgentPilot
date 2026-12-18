@@ -19,20 +19,29 @@ class ChatSession:
         self.revision = 0
         self.first_prompt = ''
         self.preferred_model = None
+        self.instructions = ''
         self.unsaved_response = False
         self.store, self.conversation_id = store, conversation_id
         if store is not None:
-            self.first_prompt, self.messages, self.preferred_model = store.read(conversation_id)
+            self.first_prompt, self.messages, self.preferred_model, self.instructions = store.read(conversation_id)
 
     def bind(self, store, conversation_id):
         self.store, self.conversation_id = store, conversation_id
-        self.first_prompt, self.messages, self.preferred_model = store.read(conversation_id)
+        self.first_prompt, self.messages, self.preferred_model, self.instructions = store.read(conversation_id)
 
     def snapshot(self, since=None):
         with self.lock:
             if type(since) is int and since == self.revision:
                 return {'unchanged': True, 'revision': self.revision}
-            return {'status': self.status, 'message': self.message, 'messages': list(self.messages), 'first_prompt': self.first_prompt, 'preferred_model': self.preferred_model, 'revision': self.revision}
+            return {'status': self.status, 'message': self.message, 'messages': list(self.messages), 'first_prompt': self.first_prompt, 'preferred_model': self.preferred_model, 'instructions': self.instructions, 'context_messages': len(self._recent_messages()), 'revision': self.revision}
+
+    def set_instructions(self, instructions):
+        if not isinstance(instructions, str) or len(instructions) > 1000:
+            raise ValueError('Instructions must be at most 1,000 characters.')
+        with self.lock:
+            if self.store is not None: self.store.set_instructions(self.conversation_id, instructions.strip())
+            self.instructions = instructions.strip()
+            self.revision += 1
 
     def set_model(self, model):
         if not isinstance(model, str) or not 1 <= len(model.strip()) <= 100:
@@ -67,6 +76,12 @@ class ChatSession:
         self.status, self.message, self.busy = 'thinking', 'The local model is responding.', True
         self.generation += 1
         self.revision += 1
+        messages = self._recent_messages()
+        if self.instructions:
+            messages.insert(0, {'role': 'system', 'content': 'Conversation instructions from the user:\n' + self.instructions})
+        return messages, self.generation
+
+    def _recent_messages(self):
         messages, remaining = [], 20_000
         for row in reversed(self.messages[-19:]):
             if len(row['content']) > remaining:
@@ -74,7 +89,7 @@ class ChatSession:
             messages.append({'role': row['role'], 'content': row['content']})
             remaining -= len(row['content'])
         messages.reverse()
-        return messages, self.generation
+        return messages
 
     def retry(self, model):
         if not isinstance(model, str) or not 1 <= len(model.strip()) <= 100:
