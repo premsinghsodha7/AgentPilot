@@ -9,6 +9,73 @@ from agentpilot.workbench import Handler, WorkbenchServer, validate_mobile_origi
 
 
 class HttpSecurityTests(unittest.TestCase):
+    def test_snapshots_require_token_origin_and_local_host(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'slot': 'before', 'consent': True})
+        self.assertEqual(self.request('GET', '/api/snapshots'), 404)
+        self.assertEqual(self.request('GET', '/api/snapshots', {'X-AgentPilot-Token': token}), 200)
+        with patch.object(self.server.snapshots, 'capture') as capture:
+            self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            capture.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            capture.assert_called_once_with('before', True)
+
+    def test_checkout_requires_token_and_matching_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'url': 'https://github.com/example/project', 'parent': '/tmp'})
+        self.assertEqual(self.request('GET', '/api/checkout'), 404)
+        with patch.object(self.server.checkout, 'prepare', return_value={'id': 'test'}) as prepare:
+            self.assertEqual(self.request('POST', '/api/checkout/prepare', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/checkout/prepare', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            prepare.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/checkout/prepare', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            prepare.assert_called_once()
+
+    def test_speech_routes_require_local_token_and_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'audio': 'YQ==', 'consent': True})
+        self.assertEqual(self.request('GET', '/api/speech'), 404)
+        with patch.object(self.server.speech, 'start') as start:
+            self.assertEqual(self.request('POST', '/api/speech/transcribe', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/speech/transcribe', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            start.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/speech/transcribe', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            start.assert_called_once_with('YQ==', True)
+        self.assertEqual(self.request('GET', '/api/voice'), 404)
+        with patch.object(self.server.voice, 'start') as speak:
+            voice_body = json.dumps({'text': 'Hello', 'consent': True})
+            self.assertEqual(self.request('POST', '/api/voice/start', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, voice_body), 403)
+            speak.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/voice/start', {'Origin': origin, 'X-AgentPilot-Token': token}, voice_body), 200)
+            speak.assert_called_once_with('Hello', True)
+
+    def test_model_comparison_requires_local_token_and_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token; body = json.dumps({'models': ['a', 'b'], 'consent': True})
+        self.assertEqual(self.request('GET', '/api/comparison'), 404)
+        with patch.object(self.server.comparison, 'start') as start:
+            self.assertEqual(self.request('POST', '/api/comparison/start', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/comparison/start', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            start.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/comparison/start', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            start.assert_called_once_with(['a', 'b'], True)
+
+    def test_mcp_requires_local_token_and_matching_origin(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'endpoint': 'http://127.0.0.1:9999/mcp', 'consent': True})
+        self.assertEqual(self.request('GET', '/api/mcp'), 404)
+        with patch.object(self.server.local_mcp, 'connect') as connect:
+            self.assertEqual(self.request('POST', '/api/mcp/connect', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/mcp/connect', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            connect.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/mcp/connect', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            connect.assert_called_once_with('http://127.0.0.1:9999/mcp', True)
+
     @classmethod
     def setUpClass(cls):
         cls.server = WorkbenchServer(("127.0.0.1", 0), Handler, history_path=':memory:')
@@ -155,6 +222,15 @@ class HttpSecurityTests(unittest.TestCase):
         try:
             remote = {'Host': 'computer.test-tail.ts.net', 'Origin': 'https://computer.test-tail.ts.net', 'X-AgentPilot-Token': server.mobile_token, 'Tailscale-User-Login': 'test@example.com'}
             self.assertEqual(request('GET', '/api/state', remote)[0], 200)
+            self.assertEqual(request('GET', '/api/snapshots', remote)[0], 404)
+            self.assertEqual(request('POST', '/api/snapshots/capture', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
+            self.assertEqual(request('GET', '/api/checkout', remote)[0], 404)
+            self.assertEqual(request('GET', '/api/speech', remote)[0], 404)
+            self.assertEqual(request('GET', '/api/voice', remote)[0], 404)
+            self.assertEqual(request('GET', '/api/comparison', remote)[0], 404)
+            self.assertEqual(request('GET', '/api/mcp', remote)[0], 404)
+            self.assertEqual(request('POST', '/api/mcp/connect', remote, json.dumps({'endpoint': 'http://127.0.0.1:9999/mcp', 'consent': True}))[0], 400)
+            self.assertEqual(request('POST', '/api/checkout/prepare', remote, json.dumps({'url': 'https://github.com/example/project', 'parent': '/tmp'}))[0], 400)
             self.assertEqual(request('POST', '/api/stop', remote, '{}')[0], 200)
             with patch.object(server.desktop, 'start') as start, patch.object(server.desktop, 'decide') as decide:
                 body = json.dumps({'task': 'Test only', 'model': 'local', 'consent': True})

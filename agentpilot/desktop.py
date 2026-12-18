@@ -10,7 +10,7 @@ from .policy import validate_action
 
 WIDTH, HEIGHT = 1280, 800
 HOTKEYS = {'command+space', 'command+tab', 'command+l', 'command+f', 'command+a'}
-ACTIVE = {'starting', 'thinking', 'approval', 'executing', 'stopping'}
+ACTIVE = {'starting', 'thinking', 'approval', 'executing', 'paused', 'stopping'}
 
 
 def permissions():
@@ -89,7 +89,8 @@ class DesktopSession:
         self.run_id = 0
         self.cancelled = False
         self.answer = None
-        self.state = {'status': 'idle', 'message': 'Desktop control is not running.', 'step': 0, 'action': None, 'screenshot': None, 'events': []}
+        self.resume_guidance = None
+        self.state = {'status': 'idle', 'message': 'Desktop control is not running.', 'step': 0, 'action': None, 'screenshot': None, 'events': [], 'evidence': None}
 
     def snapshot(self):
         with self.lock:
@@ -111,8 +112,8 @@ class DesktopSession:
         with self.lock:
             if self.state['status'] in ACTIVE:
                 raise ValueError('A desktop session is already active.')
-            self.run_id += 1; self.cancelled = False; self.answer = None
-            self.state = {'status': 'starting', 'message': 'Preparing desktop view.', 'step': 0, 'action': None, 'screenshot': None, 'events': []}
+            self.run_id += 1; self.cancelled = False; self.answer = None; self.resume_guidance = None
+            self.state = {'status': 'starting', 'message': 'Preparing desktop view.', 'step': 0, 'action': None, 'screenshot': None, 'events': [], 'evidence': None}
         threading.Thread(target=self.run, args=(task.strip(), model.strip(), limit), daemon=True).start()
 
     def stop(self):
@@ -122,6 +123,10 @@ class DesktopSession:
                 self.state.update(status='stopping', message='Stopping after the current operation.')
             self.lock.notify_all()
 
+    def clear_evidence(self):
+        with self.lock:
+            self.state['evidence'] = None
+
     def decide(self, approved, run_id, step):
         with self.lock:
             if self.state['status'] != 'approval' or self.run_id != run_id or self.state['step'] != step or self.answer is not None:
@@ -129,8 +134,19 @@ class DesktopSession:
             self.answer = approved
             self.lock.notify_all()
 
+    def resume(self, run_id, step, guidance):
+        if not isinstance(guidance, str) or len(guidance) > 500:
+            raise ValueError('Guidance must be at most 500 characters.')
+        with self.lock:
+            if self.state['status'] != 'paused' or self.run_id != run_id or self.state['step'] != step or self.resume_guidance is not None:
+                raise ValueError('This desktop pause is no longer active.')
+            self.resume_guidance = guidance.strip()
+            self.state.update(status='thinking', message='Reassessing the desktop with your guidance.')
+            self.lock.notify_all()
+
     def run(self, task, model, limit):
         history = []
+        next_guidance = ''
         try:
             desktop = NativeDesktop()
             for step in range(1, limit + 1):
@@ -140,7 +156,9 @@ class DesktopSession:
                 if not all(permissions().values()):
                     raise RuntimeError('Desktop permissions were removed.')
                 image, size = desktop.capture()
-                action = validate_desktop_action(propose_desktop(model, task, image, history))
+                prompt = task + (f'\nUser correction after a cancelled action: {next_guidance}' if next_guidance else '')
+                next_guidance = ''
+                action = validate_desktop_action(propose_desktop(model, prompt, image, history))
                 with self.lock:
                     if self.cancelled: break
                     self.answer = None
@@ -160,11 +178,28 @@ class DesktopSession:
                 current, current_size = desktop.capture()
                 if current_size != size or not target_unchanged(image, current, action):
                     history.append({'action': action, 'outcome': 'not executed; target area changed'})
-                    with self.lock: self.state['events'].append(f'Step {step}: target changed; action cancelled.')
+                    with self.lock:
+                        self.state['events'].append(f'Step {step}: target changed; action cancelled.')
+                        self.resume_guidance = None
+                        self.state.update(status='paused', action=None, screenshot=base64.b64encode(current).decode(), message='Target changed; the action was not executed. Inspect the screen, then add guidance and resume or stop.')
+                        while self.resume_guidance is None and not self.cancelled: self.lock.wait()
+                        if self.cancelled: break
+                        next_guidance, self.resume_guidance = self.resume_guidance, None
                     continue
                 with self.lock:
                     if self.cancelled: break
                 desktop.execute(action, size)
+                try:
+                    with self.lock:
+                        if self.cancelled: break
+                    after, after_size = desktop.capture()
+                    if after_size != size: raise RuntimeError('Screen size changed after the action.')
+                    evidence = {'step': step, 'action': action['action'], 'before': base64.b64encode(current).decode(), 'after': base64.b64encode(after).decode()}
+                    with self.lock:
+                        if not self.cancelled: self.state['evidence'] = evidence
+                except Exception as exc:
+                    with self.lock: self.state['events'].append(f'Step {step}: action executed; after-image unavailable. Verify the outcome manually.')
+                    raise RuntimeError('The action was executed, but its after-image could not be captured. Verify its outcome before continuing.') from exc
                 history.append({'action': action, 'outcome': 'executed'})
                 with self.lock: self.state['events'].append(f'Step {step}: approved {action["action"]} executed.')
             with self.lock:

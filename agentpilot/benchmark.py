@@ -1,0 +1,83 @@
+"""Small synthetic, user-initiated local-model comparison."""
+import json
+import threading
+import time
+import urllib.request
+
+from .model import require_downloaded_model
+
+CASES = [('Arithmetic', 'Reply with only the number: 2 + 3 = ?', '5'),
+         ('Exact text', 'Reply with only this word in uppercase: ready', 'READY')]
+
+
+def _request(path, payload=None, timeout=180):
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request('http://127.0.0.1:11434' + path, data=data, headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read(1_000_001)
+    if len(raw) > 1_000_000: raise ValueError('Ollama response too large.')
+    return json.loads(raw)
+
+
+def _canonical(name):
+    return name if ':' in name.rsplit('/', 1)[-1] else name + ':latest'
+
+
+class ModelComparison:
+    def __init__(self):
+        self.lock = threading.Lock(); self.generation = 0; self.cancelled = False
+        self.status, self.message, self.results = 'idle', 'Choose two installed models.', []
+
+    def snapshot(self):
+        with self.lock: return {'status': self.status, 'message': self.message, 'results': list(self.results)}
+
+    def start(self, models, consent):
+        if consent is not True: raise ValueError('Confirm the local comparison first.')
+        if not isinstance(models, list) or len(models) != 2 or any(not isinstance(x, str) or not 1 <= len(x.strip()) <= 100 for x in models):
+            raise ValueError('Choose two installed models.')
+        models = [x.strip() for x in models]
+        if _canonical(models[0]) == _canonical(models[1]): raise ValueError('Choose two different models.')
+        with self.lock:
+            if self.status in ('running', 'cancelling'): raise ValueError('A comparison is already running.')
+            self.generation += 1; generation = self.generation; self.cancelled = False
+            self.status, self.message, self.results = 'running', 'Running synthetic prompts locally.', []
+        threading.Thread(target=self._run, args=(generation, models), daemon=True).start()
+
+    def _run(self, generation, models):
+        try:
+            for model in models:
+                require_downloaded_model(model)
+                cases = []
+                for name, prompt, expected in CASES:
+                    with self.lock:
+                        if self.cancelled or self.generation != generation: break
+                    start = time.perf_counter()
+                    data = _request('/api/chat', {'model': model, 'stream': False, 'think': False, 'options': {'temperature': 0, 'num_predict': 32}, 'messages': [{'role': 'user', 'content': prompt}]})
+                    elapsed = time.perf_counter() - start
+                    answer = data.get('message', {}).get('content', '')
+                    if not isinstance(answer, str): raise ValueError('Invalid model answer.')
+                    cases.append({'name': name, 'answer': answer[:120], 'passed': answer.strip() == expected, 'seconds': round(elapsed, 3)})
+                with self.lock:
+                    if self.cancelled or self.generation != generation: break
+                try:
+                    loaded = _request('/api/ps', timeout=3).get('models', [])
+                    info = next((item for item in loaded if _canonical(item.get('name', '')) == _canonical(model)), {})
+                    allocation = info.get('size') if type(info.get('size')) is int else None
+                except Exception: allocation = None
+                with self.lock:
+                    if self.cancelled or self.generation != generation: break
+                    self.results.append({'model': model, 'cases': cases, 'ollama_loaded_bytes': allocation, 'peak_ram_bytes': None})
+            with self.lock:
+                if self.generation == generation:
+                    self.status = 'idle' if self.cancelled else 'finished'
+                    self.message = 'Comparison stopped; a request already in progress may have finished.' if self.cancelled else 'Synthetic comparison finished. These results do not establish general task reliability.'
+        except Exception:
+            with self.lock:
+                if self.generation == generation:
+                    self.status = 'idle' if self.cancelled else 'error'
+                    self.message = 'Comparison stopped.' if self.cancelled else 'Comparison failed. Check Ollama and the selected downloaded models.'
+
+    def cancel(self):
+        with self.lock:
+            if self.status == 'running':
+                self.cancelled = True; self.status = 'cancelling'; self.message = 'Waiting for the current local model request to finish.'
