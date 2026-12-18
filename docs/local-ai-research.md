@@ -4,7 +4,7 @@
 
 Ollama's vision API accepts images and a text prompt. AgentPilot's experimental `ask_snapshots` function accepts one explicit PNG/JPEG snapshot or an ordered before/after pair and sends them to the loopback Ollama API. It does not capture the screen, control applications, or make an autonomous success decision. It requests uncertainty and distinguishes a visual difference from proof of success. Output is model-generated and must be checked by a person. Use Ollama local-only mode if cloud routing must be disabled.
 
-The next integration must include explicit capture consent, a preview of the exact screenshot, a clear stop control, separate desktop permissions, bounded retention, and no automatic action approval. Highlights require measured coordinate mapping and must be labelled as model suggestions; an image description is not reliable OCR or grounding. For before/after verification, preserve both frames and the specific proposed action; report observed differences separately from the model's interpretation. Screens may contain credentials and private data.
+The desktop panel now provides explicit consent, a delayed capture, preview, and clear control. Captures and the latest action evidence remain in memory only; action approval remains separate. Clearing discards pending analysis results but does not interrupt Ollama inference already in progress. Highlights require measured coordinate mapping and must be labelled as model suggestions; an image description is not reliable OCR or grounding. For before/after verification, preserve both frames and the specific proposed action; report observed differences separately from the model's interpretation. Screens may contain credentials and private data.
 
 ## Later research
 

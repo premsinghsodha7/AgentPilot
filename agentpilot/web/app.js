@@ -14,6 +14,7 @@ let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', taskMemoryKey =
 let checklistKey = '';
 const checklistPending = new Set();
 let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scrollRequested = false;
+let projectFiles = [], projectGeneration = 0;
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
 let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
 const conversationDrafts = new Map();
@@ -82,7 +83,7 @@ document.querySelectorAll('[data-starter]').forEach(button => button.addEventLis
   const input = $('chatInput'); input.value = starter.text + input.value; input.focus();
 }));
 function clearContext() {
-  contextGeneration++; attachedContext = null; $('contextFile').value = ''; $('contextCard').hidden = true;
+  contextGeneration++; attachedContext = null; $('contextFile').value = ''; $('contextCard').hidden = true; $('contextPreview').textContent = '';
 }
 $('insertBrief').addEventListener('click', () => {
   const goal = $('briefGoal').value.trim(), constraints = $('briefConstraints').value.trim(), success = $('briefSuccess').value.trim();
@@ -94,6 +95,41 @@ $('insertBrief').addEventListener('click', () => {
 });
 $('attachContext').addEventListener('click', () => $('contextFile').click());
 $('removeContext').addEventListener('click', clearContext);
+$('chooseProject').addEventListener('click', () => $('projectFolder').click());
+$('clearProject').addEventListener('click', () => {
+  projectGeneration++; projectFiles = []; $('projectFolder').value = ''; $('projectFile').replaceChildren();
+  $('projectFile').hidden = true; $('projectFileLabel').hidden = true; $('attachProjectFile').hidden = true; $('clearProject').hidden = true;
+  if (attachedContext?.project) clearContext();
+  for (const draft of conversationDrafts.values()) if (draft.context?.project) draft.context = null;
+  $('projectStatus').textContent = 'Project closed. Previously sent messages remain in chat history.';
+});
+$('projectFolder').addEventListener('change', event => {
+  projectGeneration++; const files = Array.from(event.target.files || []);
+  const allowed = /\.(kt|kts|java|py|js|ts|tsx|jsx|json|md|txt|xml|yaml|yml|toml|gradle|swift|rs|go|html|css|sh|sql)$/i;
+  projectFiles = files.filter(file => {
+    const parts = (file.webkitRelativePath || file.name).split('/');
+    return parts.length <= 20 && parts.slice(1).every(part => part && !part.startsWith('.')) && allowed.test(file.name) && file.size <= 16384;
+  }).slice(0, 500);
+  $('projectFile').replaceChildren(...projectFiles.map((file, index) => {
+    const option = document.createElement('option'); option.value = String(index); option.textContent = (file.webkitRelativePath || file.name).slice(0, 200); return option;
+  }));
+  const available = projectFiles.length > 0;
+  $('projectFile').hidden = !available; $('projectFileLabel').hidden = !available; $('attachProjectFile').hidden = !available; $('clearProject').hidden = !files.length;
+  $('projectStatus').textContent = available ? `${projectFiles.length} eligible small source file(s) shown; choose one to attach. Hidden paths are excluded. Review for secrets.` : 'No eligible small source files found in this folder.';
+});
+$('attachProjectFile').addEventListener('click', async () => {
+  const file = projectFiles[Number($('projectFile').value)], generation = projectGeneration, epoch = conversationEpoch;
+  if (!file) return;
+  const contextVersion = ++contextGeneration;
+  try {
+    const text = await file.text();
+    if (generation !== projectGeneration || epoch !== conversationEpoch || contextVersion !== contextGeneration) return;
+    if (!text.trim() || text.includes('\0') || text.length > 2500) throw new Error('Choose a nonempty text file of at most 2,500 characters.');
+    clearContext(); attachedContext = {name: (file.webkitRelativePath || file.name).replace(/[\r\n]/g, ' ').slice(0, 100), text, project: true};
+    $('contextName').textContent = attachedContext.name; $('contextDetails').textContent = `${text.length.toLocaleString()} characters · ready to include`; $('contextPreview').textContent = text;
+    $('contextCard').hidden = false; $('projectPanel').open = false; $('projectStatus').textContent = 'File attached to the draft. Review it before sending.';
+  } catch (err) { if (generation === projectGeneration && epoch === conversationEpoch && contextVersion === contextGeneration) $('projectStatus').textContent = err.message; }
+});
 $('contextFile').addEventListener('change', async event => {
   const file = event.target.files?.[0]; clearContext(); $('composerError').textContent = '';
   if (!file) return;
@@ -107,6 +143,7 @@ $('contextFile').addEventListener('change', async event => {
     if (text.length > 2500) throw new Error('The text is too long. Use at most 2,500 characters.');
     attachedContext = {name: file.name.replace(/[\r\n]/g, ' ').slice(0, 100), text};
     $('contextName').textContent = attachedContext.name;
+    $('contextPreview').textContent = text;
     $('contextDetails').textContent = `${text.length.toLocaleString()} characters · ready to include`;
     $('contextCard').hidden = false;
   } catch (err) { if (generation === contextGeneration) $('composerError').textContent = err.message; }
@@ -454,14 +491,16 @@ function renderChat(state) {
   if (Number.isInteger(state.context_messages)) {
     const omitted = state.messages.length - state.context_messages;
     $('contextWindow').textContent = `Context: ${state.context_messages} of ${state.messages.length} saved messages currently fit${omitted ? ` · ${omitted} older message(s) excluded` : ''}. The next request includes at most 19 messages and 20,000 characters; the new message also counts.`;
+    $('contextWindow').hidden = !state.messages.length;
     if (displayedInstructionsId !== conversationId || !instructionDrafts.has(conversationId)) {
       $('instructionText').value = instructionDrafts.get(conversationId) ?? state.instructions ?? '';
       displayedInstructionsId = conversationId;
     }
-  } else $('contextWindow').textContent = '';
+  } else { $('contextWindow').textContent = ''; $('contextWindow').hidden = true; }
   applyChatModel();
   updateComposer();
   $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
+  $('chatToTask').hidden = $('chatToTask').disabled;
   const key = JSON.stringify(state.messages);
   if (key === chatPrevious) { if (follow && (forceScroll || previousStatus !== state.status)) scrollChatToBottom(forceScroll); scrollRequested = false; return; }
   const rows = state.messages.length ? state.messages.map((row, index) => {
@@ -550,6 +589,7 @@ function restoreDraft(id) {
   clearContext(); $('chatInput').value = draft?.text || ''; resizeComposer();
   if (draft?.context) {
     attachedContext = draft.context; $('contextName').textContent = attachedContext.name;
+    $('contextPreview').textContent = attachedContext.text;
     $('contextDetails').textContent = `${attachedContext.text.length.toLocaleString()} characters · ready to include`;
     $('contextCard').hidden = false;
   }
@@ -816,12 +856,14 @@ async function pollDesktop(generation) {
   try {
     const state = await api('/api/desktop'); desktopCurrent = state;
     const p = state.permissions;
-    const busy = ['starting', 'thinking', 'approval', 'executing', 'stopping'].includes(state.status);
+    const busy = ['starting', 'thinking', 'approval', 'executing', 'paused', 'stopping'].includes(state.status);
     $('desktopStatus').textContent = state.status.replaceAll('_', ' ').toUpperCase();
     $('desktopPermissions').textContent = !state.enabled ? 'Disabled. Restart the companion with --desktop to enable this mode.' : !p.supported ? 'Desktop control currently supports macOS only.' : `Screen Recording: ${p.screen ? 'granted' : 'not granted'} · Accessibility: ${p.accessibility ? 'granted' : 'not granted'} · Desktop package: ${p.dependency ? 'installed' : 'not installed'}`;
     $('desktopStart').disabled = busy || !state.enabled || !p.supported || !p.screen || !p.accessibility || !p.dependency;
     $('desktopReview').hidden = state.status === 'idle';
     $('desktopMessage').textContent = state.message;
+    $('desktopRecovery').hidden = state.status !== 'paused';
+    $('desktopResume').disabled = state.status !== 'paused';
     $('desktopApprove').disabled = state.status !== 'approval'; $('desktopDecline').disabled = state.status !== 'approval'; $('desktopStop').disabled = !busy;
     $('desktopAction').hidden = !state.action; $('desktopAction').textContent = state.action ? JSON.stringify(state.action, null, 2) : '';
     $('desktopFrame').hidden = !state.screenshot;
@@ -829,6 +871,12 @@ async function pollDesktop(generation) {
     const target = state.status === 'approval' && state.action && Number.isInteger(state.action.x) && Number.isInteger(state.action.y);
     $('desktopTarget').hidden = !target;
     if (target) { $('desktopTarget').style.left = `${state.action.x / 1280 * 100}%`; $('desktopTarget').style.top = `${state.action.y / 800 * 100}%`; }
+    $('desktopEvidence').hidden = !state.evidence;
+    if (state.evidence) {
+      $('desktopEvidenceLabel').textContent = `Step ${state.evidence.step} · approved ${state.evidence.action}`;
+      $('desktopEvidenceBefore').src = `data:image/png;base64,${state.evidence.before}`;
+      $('desktopEvidenceAfter').src = `data:image/png;base64,${state.evidence.after}`;
+    } else { $('desktopEvidenceBefore').removeAttribute('src'); $('desktopEvidenceAfter').removeAttribute('src'); }
     $('desktopEvents').replaceChildren(...state.events.map(event => { const li = document.createElement('li'); li.textContent = event; return li; }));
   } catch (err) { $('desktopPermissions').textContent = err.message; }
   setTimeout(() => pollDesktop(generation), 1300);
@@ -846,6 +894,24 @@ for (const [id, approved] of [['desktopApprove', true], ['desktopDecline', false
 }
 $('desktopStop').addEventListener('click', async () => {
   try { await api('/api/desktop/stop', {}); } catch (err) { $('desktopMessage').textContent = err.message; }
+});
+$('desktopResume').addEventListener('click', async () => {
+  try {
+    await api('/api/desktop/resume', {run_id: desktopCurrent.run_id, step: desktopCurrent.step, guidance: $('desktopGuidance').value});
+    $('desktopGuidance').value = ''; $('desktopResume').disabled = true;
+  } catch (err) { $('desktopMessage').textContent = err.message; }
+});
+$('clearDesktopEvidence').addEventListener('click', async () => {
+  try { await api('/api/desktop/evidence/clear', {}); $('desktopEvidence').hidden = true; $('desktopEvidenceBefore').removeAttribute('src'); $('desktopEvidenceAfter').removeAttribute('src'); }
+  catch (err) { $('desktopEvidenceStatus').textContent = err.message; }
+});
+$('useDesktopEvidence').addEventListener('click', async () => {
+  if (!$('snapshotConsent').checked) { $('desktopEvidenceStatus').textContent = 'First confirm snapshot consent in Screen questions.'; $('snapshotWorkspace').open = true; return; }
+  try {
+    snapshotUiEpoch++; clearTimeout(snapshotPollTimer);
+    await api('/api/snapshots/use-evidence', {consent: true}); $('snapshotWorkspace').open = true;
+    $('snapshotMode').value = 'compare'; await refreshSnapshots(); $('snapshotQuestion').focus();
+  } catch (err) { $('desktopEvidenceStatus').textContent = err.message; }
 });
 $('catalogForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -1000,6 +1066,53 @@ $('taskResume').addEventListener('click', async () => {
   try { await api('/api/resume', {step: current.step, run_id: current.run_id, guidance: current.status === 'model_error' ? $('taskRetryGuidance').value : ''}); $('taskRetryGuidance').value = ''; await pollOnce(); }
   catch (err) { $('taskError').textContent = err.message; }
 });
+let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0;
+function renderSnapshots(state) {
+  $('snapshotStatus').textContent = state.message;
+  for (const slot of ['before', 'after']) {
+    const data = state.images?.[slot];
+    $(`${slot}Preview`).hidden = !data;
+    if (data) $(`${slot}Image`).src = `data:image/png;base64,${data}`;
+    else $(`${slot}Image`).removeAttribute('src');
+  }
+  $('snapshotAnswer').hidden = !state.answer;
+  $('snapshotAnswer').textContent = state.answer || '';
+  $('askSnapshot').disabled = state.status === 'thinking' || state.status === 'capturing' || snapshotCaptureTimer !== null;
+}
+async function refreshSnapshots() {
+  const epoch = snapshotUiEpoch;
+  try {
+    const state = await api('/api/snapshots'); if (epoch !== snapshotUiEpoch) return; renderSnapshots(state);
+    if (state.status === 'thinking' || state.status === 'capturing') snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
+  } catch (err) { $('snapshotStatus').textContent = err.message; }
+}
+function scheduleSnapshot(slot) {
+  if (!$('snapshotConsent').checked) { $('snapshotStatus').textContent = 'Confirm the snapshot consent first.'; return; }
+  if (snapshotCaptureTimer !== null) return;
+  snapshotUiEpoch++; clearTimeout(snapshotPollTimer);
+  $('snapshotStatus').textContent = 'Capturing in four seconds. Bring the target window forward; Clear cancels.';
+  $('askSnapshot').disabled = true;
+  snapshotCaptureTimer = setTimeout(async () => {
+    snapshotCaptureTimer = null;
+    try { await api('/api/snapshots/capture', {slot, consent: $('snapshotConsent').checked}); await refreshSnapshots(); }
+    catch (err) { $('snapshotStatus').textContent = err.message; $('askSnapshot').disabled = false; }
+  }, 4000);
+}
+$('captureBefore').addEventListener('click', () => scheduleSnapshot('before'));
+$('captureAfter').addEventListener('click', () => scheduleSnapshot('after'));
+$('clearSnapshots').addEventListener('click', async () => {
+  snapshotUiEpoch++;
+  clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
+  try { await api('/api/snapshots/clear', {}); await refreshSnapshots(); }
+  catch (err) { $('snapshotStatus').textContent = err.message; }
+});
+$('askSnapshot').addEventListener('click', async () => {
+  if (!$('snapshotConsent').checked) { $('snapshotStatus').textContent = 'Confirm the snapshot consent first.'; return; }
+  snapshotUiEpoch++; clearTimeout(snapshotPollTimer);
+  try { await api('/api/snapshots/ask', {model: $('snapshotModel').value, question: $('snapshotQuestion').value, mode: $('snapshotMode').value}); await refreshSnapshots(); }
+  catch (err) { $('snapshotStatus').textContent = err.message; }
+});
+$('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
 $('followupForm').addEventListener('submit', async e => {
   e.preventDefault();
   try {

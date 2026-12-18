@@ -9,6 +9,19 @@ from agentpilot.workbench import Handler, WorkbenchServer, validate_mobile_origi
 
 
 class HttpSecurityTests(unittest.TestCase):
+    def test_snapshots_require_token_origin_and_local_host(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'slot': 'before', 'consent': True})
+        self.assertEqual(self.request('GET', '/api/snapshots'), 404)
+        self.assertEqual(self.request('GET', '/api/snapshots', {'X-AgentPilot-Token': token}), 200)
+        with patch.object(self.server.snapshots, 'capture') as capture:
+            self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            capture.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/snapshots/capture', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            capture.assert_called_once_with('before', True)
+
     @classmethod
     def setUpClass(cls):
         cls.server = WorkbenchServer(("127.0.0.1", 0), Handler, history_path=':memory:')
@@ -155,6 +168,8 @@ class HttpSecurityTests(unittest.TestCase):
         try:
             remote = {'Host': 'computer.test-tail.ts.net', 'Origin': 'https://computer.test-tail.ts.net', 'X-AgentPilot-Token': server.mobile_token, 'Tailscale-User-Login': 'test@example.com'}
             self.assertEqual(request('GET', '/api/state', remote)[0], 200)
+            self.assertEqual(request('GET', '/api/snapshots', remote)[0], 404)
+            self.assertEqual(request('POST', '/api/snapshots/capture', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('POST', '/api/stop', remote, '{}')[0], 200)
             with patch.object(server.desktop, 'start') as start, patch.object(server.desktop, 'decide') as decide:
                 body = json.dumps({'task': 'Test only', 'model': 'local', 'consent': True})

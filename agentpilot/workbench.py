@@ -26,6 +26,7 @@ from .desktop import DesktopSession, ACTIVE as DESKTOP_ACTIVE
 from .model import downloaded_models, propose
 from .policy import allowed_url, validate_action
 from .system_info import system_capacity
+from .vision import SnapshotSession
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
@@ -478,11 +479,13 @@ class WorkbenchServer(ThreadingHTTPServer):
             raise
         self.download = ModelDownload()
         self.desktop = DesktopSession(enabled=desktop_enabled)
+        self.snapshots = SnapshotSession(enabled=desktop_enabled)
         self.mode_lock = threading.Lock()
         self.auth_lock = threading.Lock()
 
     def server_close(self):
         super().server_close()
+        self.snapshots.clear()
         self.conversations.stop_all()
         self.conversations.store.close()
 
@@ -555,7 +558,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/download" and self.authorized():
             self.send(200, self.server.download.snapshot()); return
         if path == "/api/desktop" and self.authorized():
-            self.send(200, self.server.desktop.snapshot()); return
+            state = self.server.desktop.snapshot()
+            if not self.local_host(): state.pop('evidence', None)
+            self.send(200, state); return
+        if path == "/api/snapshots" and self.local_host() and self.authorized():
+            self.send(200, self.server.snapshots.snapshot()); return
         if path == "/api/catalog" and self.authorized():
             try:
                 self.send(200, {"models": search_catalog(parse_qs(urlsplit(self.path).query).get("search", [""])[0])})
@@ -608,6 +615,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.desktop.decide(body['approved'], body['run_id'], body['step'])
             elif path == "/api/desktop/stop":
                 self.server.desktop.stop()
+            elif path == "/api/desktop/resume":
+                if type(body.get('run_id')) is not int or type(body.get('step')) is not int:
+                    raise ValueError('Invalid desktop recovery request.')
+                self.server.desktop.resume(body['run_id'], body['step'], body.get('guidance', ''))
+            elif path == "/api/desktop/evidence/clear":
+                if not self.local_host(): raise ValueError('Evidence controls are available only on this computer.')
+                self.server.desktop.clear_evidence()
+            elif path == "/api/snapshots/capture":
+                if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
+                self.server.snapshots.capture(body.get('slot'), body.get('consent'))
+            elif path == "/api/snapshots/ask":
+                if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
+                self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'))
+            elif path == "/api/snapshots/use-evidence":
+                if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
+                self.server.snapshots.use_evidence(self.server.desktop.snapshot().get('evidence'), body.get('consent'))
+            elif path == "/api/snapshots/clear":
+                if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
+                self.server.snapshots.clear()
             elif path == "/api/decision":
                 if type(body.get("approved")) is not bool or type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid decision.")
@@ -672,6 +698,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.conversations.stop_all()
                 self.server.download.cancel()
                 self.server.desktop.stop()
+                self.server.desktop.clear_evidence()
+                self.server.snapshots.clear()
                 if self.server.mobile_origin: self.server.mobile_token = secrets.token_urlsafe(32)
                 self.server.token = secrets.token_urlsafe(32)
                 print(f"New private local URL: http://127.0.0.1:{self.server.server_port}/#{self.server.token}", flush=True)

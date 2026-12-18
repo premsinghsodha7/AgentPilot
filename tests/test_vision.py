@@ -1,14 +1,59 @@
 import io
 import json
+import base64
 import unittest
+import threading
+import time
 from unittest.mock import patch
 
-from agentpilot.vision import ask_snapshots
+from agentpilot.vision import ask_snapshots, SnapshotSession
 
 PNG = b'\x89PNG\r\n\x1a\nsynthetic'
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_consent_preview_pair_and_clear(self):
+        session = SnapshotSession(True)
+        allowed = {'supported': True, 'screen': True, 'dependency': True, 'accessibility': False}
+        with patch('agentpilot.desktop.permissions', return_value=allowed), patch('agentpilot.desktop.NativeDesktop') as desktop:
+            desktop.return_value.capture.side_effect = [(PNG, (1, 1)), (PNG + b'after', (1, 1))]
+            with self.assertRaises(ValueError): session.capture('before', False)
+            desktop.assert_not_called()
+            session.capture('before', True); session.capture('after', True)
+            self.assertEqual(set(session.snapshot()['images']), {'before', 'after'})
+            with patch('agentpilot.vision.ask_snapshots', return_value='Different') as ask:
+                session.ask('local', 'Compare', 'compare')
+                deadline = time.monotonic() + 3
+                while session.snapshot()['status'] == 'thinking' and time.monotonic() < deadline: time.sleep(.01)
+                self.assertEqual(session.snapshot()['answer'], 'Different')
+                self.assertEqual(ask.call_args.args[2], [PNG, PNG + b'after'])
+            session.clear(); self.assertEqual(session.snapshot()['images'], {})
+
+    def test_clear_discards_inflight_result(self):
+        session = SnapshotSession(True); session.images['before'] = PNG
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def slow(*_): started.set(); release.wait(2); finished.set(); return 'stale answer'
+        with patch('agentpilot.vision.ask_snapshots', side_effect=slow):
+            session.ask('local', 'Question', 'before'); self.assertTrue(started.wait(1))
+            session.clear(); release.set()
+            self.assertTrue(finished.wait(1))
+        self.assertEqual(session.snapshot()['answer'], '')
+        self.assertEqual(session.snapshot()['images'], {})
+
+    def test_disabled_or_missing_permissions_refuses_capture(self):
+        with self.assertRaises(ValueError): SnapshotSession().capture('before', True)
+        with patch('agentpilot.desktop.permissions', return_value={'supported': True, 'screen': False, 'dependency': True}):
+            with self.assertRaises(ValueError): SnapshotSession(True).capture('before', True)
+
+    def test_use_evidence_requires_consent_and_preserves_order(self):
+        session = SnapshotSession(True)
+        evidence = {'before': base64.b64encode(PNG).decode(), 'after': base64.b64encode(PNG + b'after').decode()}
+        with self.assertRaises(ValueError): session.use_evidence(evidence, False)
+        session.use_evidence(evidence, True)
+        self.assertEqual(session.images, {'before': PNG, 'after': PNG + b'after'})
+        with self.assertRaises(ValueError): session.use_evidence({'before': 'invalid', 'after': ''}, True)
+        self.assertEqual(session.images['before'], PNG)
+
     def test_validation_precedes_model_access(self):
         with patch('agentpilot.vision.require_downloaded_model') as check:
             for images in ([], [b'not an image'], [PNG] * 3, [PNG, b'bad']):
