@@ -433,13 +433,16 @@ function chatNearBottom() {
   const panel = document.querySelector('.workspace-main');
   return panel.scrollHeight - panel.scrollTop - panel.clientHeight < 160;
 }
-function scrollChatToBottom() {
-  const panel = document.querySelector('.workspace-main');
-  requestAnimationFrame(() => panel.scrollTo({top: panel.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}));
+function scrollChatToBottom(instant = false) {
+  const panel = document.querySelector('.workspace-main'), epoch = conversationEpoch;
+  requestAnimationFrame(() => {
+    if (epoch !== conversationEpoch) return;
+    panel.scrollTo({top: panel.scrollHeight, behavior: instant || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+  });
 }
 function renderChat(state) {
   if (Number.isInteger(state.revision) && Number.isInteger(chatCurrent?.revision) && state.revision < chatCurrent.revision) return;
-  const follow = scrollRequested || chatNearBottom(), previousStatus = chatCurrent?.status;
+  const forceScroll = scrollRequested, follow = forceScroll || chatNearBottom(), previousStatus = chatCurrent?.status;
   chatCurrent = state; syncConversationPresence();
   $('chatMessages').classList.toggle('is-empty', !state.messages.length);
   const busy = ['thinking', 'discarding'].includes(state.status);
@@ -460,7 +463,7 @@ function renderChat(state) {
   updateComposer();
   $('chatToTask').disabled = !state.messages.some(row => row.role === 'user');
   const key = JSON.stringify(state.messages);
-  if (key === chatPrevious) { if (follow && previousStatus !== state.status) scrollChatToBottom(); scrollRequested = false; return; }
+  if (key === chatPrevious) { if (follow && (forceScroll || previousStatus !== state.status)) scrollChatToBottom(forceScroll); scrollRequested = false; return; }
   const rows = state.messages.length ? state.messages.map((row, index) => {
     const article = document.createElement('article');
     article.className = `chat-message ${row.role === 'user' ? 'user' : 'assistant'}`;
@@ -497,7 +500,7 @@ function renderChat(state) {
     return article;
   }) : [Object.assign(document.createElement('p'), {textContent: 'Start a conversation with an installed Ollama model.'})];
   $('chatMessages').replaceChildren(...rows);
-  if (follow) scrollChatToBottom();
+  if (follow) scrollChatToBottom(forceScroll);
   scrollRequested = false; chatPrevious = key; renderedMessageCount = state.messages.length;
 }
 $('instructionText').addEventListener('input', () => {
@@ -561,9 +564,9 @@ async function selectConversation(id) {
     renderChat({messages: [], status: 'idle', message: 'Opening conversation…'});
   }
   $('renameConversationForm').hidden = true; $('deleteConversationConfirm').hidden = true; $('clearConversationsConfirm').hidden = true;
-  scrollRequested = true; composerMode = 'chat'; updateComposer(); location.hash = 'conversation'; showView('conversation'); renderConversationList();
+  scrollRequested = true; composerMode = 'chat'; updateComposer(); history.replaceState(null, '', location.pathname + location.search + '#conversation'); showView('conversation'); renderConversationList();
   const epoch = conversationEpoch;
-  try { const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`); if (epoch === conversationEpoch) renderChat(state); }
+  try { const state = await api(`/api/conversation?id=${encodeURIComponent(id)}`); if (epoch === conversationEpoch) { renderChat(state); scrollChatToBottom(true); } }
   catch (err) { if (epoch === conversationEpoch) $('chatStatus').textContent = err.message; }
 }
 async function pollChat(generation) {
