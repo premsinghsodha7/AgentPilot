@@ -47,7 +47,7 @@ The optional public GitHub checkout flow uses installed Git and requires a separ
 
 The project panel also offers an experimental connection to an already-running loopback MCP server. Connecting and each exact tool call require separate consent. The server is not sandboxed and can have full user permissions; descriptions and results are untrusted. An approved call may still run after disconnect. No server is installed or started, and results are only sent to a model when explicitly attached. Only Streamable HTTP is supported; see the research notes for limitations.
 
-The model comparison runs two fixed synthetic prompts per selected installed model, reports exact-match scores after trimming surrounding whitespace, response times and Ollama's reported model allocation. Allocation is not peak RAM, and this small comparison does not measure general task success. Loading models can consume memory or evict other models.
+The model comparison runs three fixed synthetic prompts per selected installed model, including an action-sequencing question, reports exact-match scores after trimming surrounding whitespace, response times and Ollama's reported model allocation. Allocation is not peak RAM, and this small comparison does not measure general task success. Loading models can consume memory or evict other models.
 
 ## Optional local speech transcription
 

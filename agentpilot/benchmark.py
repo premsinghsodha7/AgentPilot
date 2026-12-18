@@ -7,7 +7,8 @@ import urllib.request
 from .model import require_downloaded_model
 
 CASES = [('Arithmetic', 'Reply with only the number: 2 + 3 = ?', '5'),
-         ('Exact text', 'Reply with only this word in uppercase: ready', 'READY')]
+         ('Exact text', 'Reply with only this word in uppercase: ready', 'READY'),
+         ('Sequence', 'A task must open a page, read its title, and then stop. Reply with only these three uppercase words in order, separated by commas and no spaces: OPEN,READ,STOP', 'OPEN,READ,STOP')]
 
 
 def _request(path, payload=None, timeout=180):
