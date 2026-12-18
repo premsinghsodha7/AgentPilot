@@ -11,6 +11,8 @@ let lastDownloadStatus = '';
 let modelAvailability = 'checking', modelsRunning = false;
 let desktopCurrent = null;
 let composerMode = 'chat', taskEventsKey = '', taskViewKey = '', taskMemoryKey = '', dismissedTaskRun = null;
+let checklistKey = '';
+const checklistPending = new Set();
 let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scrollRequested = false;
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
 let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
@@ -370,9 +372,30 @@ function render(s) {
     const viewKey = `${s.run_id}:${s.step}`;
     if (s.status === 'approval' && s.screenshot && viewKey !== taskViewKey) { $('taskView').open = true; taskViewKey = viewKey; }
     $('taskDecision').hidden = s.status !== 'approval';
+    const criteria = s.criteria || [];
+    $('sessionChecklist').hidden = !criteria.length;
+    const nextChecklistKey = JSON.stringify([s.run_id, s.status === 'stopped' || s.status === 'stopping' || s.status === 'error', criteria, [...checklistPending]]);
+    if (nextChecklistKey !== checklistKey) {
+      $('sessionChecklistItems').replaceChildren(...criteria.map((item, index) => {
+        const label = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span');
+        box.type = 'checkbox'; box.checked = item.reviewed;
+        box.disabled = checklistPending.has(`${s.run_id}:${index}`) || ['stopped', 'stopping', 'error'].includes(s.status);
+        text.textContent = item.text; label.append(box, text);
+        box.addEventListener('change', async () => {
+          const run = s.run_id, pendingKey = `${run}:${index}`; checklistPending.add(pendingKey); box.disabled = true; $('checklistStatus').textContent = '';
+          try { await api('/api/criterion/review', {run_id: run, index, reviewed: box.checked}); await pollOnce(); }
+          catch (err) { if (current?.run_id === run) $('checklistStatus').textContent = err.message; }
+          finally { checklistPending.delete(pendingKey); checklistKey = ''; if (current) render(current); }
+        });
+        return label;
+      }));
+      checklistKey = nextChecklistKey;
+    }
     $('taskActionTitle').textContent = s.action?.action === 'finish' ? 'Review the result' : 'Review the next action';
     $('taskActionSummary').textContent = actionSummary(preview);
     $('taskActionHint').textContent = ({click: 'A click can change a page or submit a form. Check the target carefully.', type: 'Check the text and its destination before approving.', navigate: 'Check the destination and allowed hostname before approving.', finish: 'Review the page before accepting this completion claim.'})[preview?.action] || 'Review the action and visible page before approving.';
+    const pendingReviews = (s.criteria || []).filter(item => !item.reviewed).length;
+    if (preview?.action === 'finish' && pendingReviews) $('taskActionHint').textContent += ` ${pendingReviews} checklist item${pendingReviews === 1 ? '' : 's'} still need your review.`;
     $('taskActionRaw').textContent = preview ? JSON.stringify(preview, null, 2) : '';
     $('taskTargetWrap').hidden = !canTarget;
     $('taskApprove').textContent = s.action?.action === 'finish' ? 'Accept completion' : 'Approve action';
@@ -850,7 +873,7 @@ $('url').addEventListener('input', () => {
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   try {
-    await api('/api/start', {url: $('url').value, hosts: $('hosts').value.split(',').map(x => x.trim()).filter(Boolean), model: $('model').value, task: $('task').value, max_steps: Number($('maxSteps').value), control_hints: $('controlHints').checked});
+    await api('/api/start', {url: $('url').value, hosts: $('hosts').value.split(',').map(x => x.trim()).filter(Boolean), model: $('model').value, task: $('task').value, max_steps: Number($('maxSteps').value), control_hints: $('controlHints').checked, criteria: parseCriteria($('advancedCriteria').value)});
     await pollOnce();
   } catch (err) { $('error').textContent = err.message; }
 });
@@ -862,6 +885,11 @@ function resizeComposer() {
   const input = $('chatInput'); input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
 }
 $('chatInput').addEventListener('input', resizeComposer);
+function parseCriteria(text) {
+  const rows = text.split(/\r?\n/).map(row => row.trim()).filter(Boolean);
+  if (rows.length > 8 || rows.some(row => row.length > 160)) throw new Error('Use up to eight checklist items, each at most 160 characters.');
+  return rows;
+}
 $('chatInput').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('chatForm').requestSubmit(); }
 });
@@ -884,7 +912,7 @@ $('chatForm').addEventListener('submit', async e => {
         });
         const hosts = [...new Set([url.hostname, ...extraHosts])];
         if (hosts.length > 10) throw new Error('Choose at most 10 allowed hostnames.');
-        await api('/api/start', {url: url.href, hosts, model: $('chatModel').value, task, max_steps: Number($('quickSteps').value), control_hints: true});
+        await api('/api/start', {url: url.href, hosts, model: $('chatModel').value, task, max_steps: Number($('quickSteps').value), control_hints: true, criteria: parseCriteria($('quickCriteria').value)});
         $('url').value = url.href; $('hosts').value = hosts.join(', '); $('maxSteps').value = $('quickSteps').value; automaticHost = url.hostname;
         $('model').value = $('chatModel').value; $('task').value = task;
       }
@@ -947,7 +975,7 @@ function draftTaskInsight(text, mode) {
   input.value = next; resizeComposer(); input.focus();
   $('composerError').textContent = 'Added to your draft. Review it before sending.';
 }
-$('verifyTask').addEventListener('click', () => draftTaskInsight('Verify the previous task outcome against the current page. Report what is supported, what is missing, and any uncertainty. Do not assume the earlier report is correct.', 'task'));
+$('verifyTask').addEventListener('click', () => draftTaskInsight('Verify the previous task outcome against the current page. Clearly separate what this page currently shows from earlier actions or user-reviewed marks. Say when the current page cannot establish a claim. Report uncertainty; do not assume the earlier report is correct.', 'task'));
 $('checkTaskGaps').addEventListener('click', () => draftTaskInsight('Inspect the current page for unfinished work from the previous task. List missing items and uncertainties; do not make changes without a separate approval.', 'task'));
 $('taskToChat').addEventListener('click', () => {
   const task = (current?.task || '').slice(0, 1000), report = (current?.message || '').slice(0, 1600);
@@ -956,7 +984,7 @@ $('taskToChat').addEventListener('click', () => {
 $('taskReport').addEventListener('click', () => {
   if (!['finished', 'limit_reached'].includes(current?.status)) return;
   const state = current, previous = state.previous_tasks || [], audit = state.audit || [];
-  const report = ['# AgentPilot task report', '', 'Model reports are unverified; review the page and action outcomes.', '', `Status: ${state.status}`, `Model: ${state.model || 'Unknown'}`, `Current page: ${state.url || 'Unavailable'}`, '', '## Current task', '', state.task || '', '', '## Reported result', '', state.message || '', '', '## Earlier tasks in this browser session', '', ...previous.flatMap(item => [`### ${item.status}`, '', item.task, '', item.summary, '']), '## Action metadata', '', ...audit.map(item => `- Run ${item.run}, step ${item.step}: ${item.action} — ${item.outcome}`), ''].join('\n');
+  const report = ['# AgentPilot task report', '', 'Model reports are unverified; review the page and action outcomes.', '', `Status: ${state.status}`, `Model: ${state.model || 'Unknown'}`, `Current page: ${state.url || 'Unavailable'}`, '', '## Current task', '', state.task || '', '', '## Reported result', '', state.message || '', '', '## Success checklist', '', 'Marks record human review and are not independent proof.', '', ...(state.criteria || []).map(item => `- [${item.reviewed ? 'x' : ' '}] ${item.text}`), '', '## Earlier tasks in this browser session', '', ...previous.flatMap(item => [`### ${item.status}`, '', item.task, '', item.summary, '']), '## Action metadata', '', ...audit.map(item => `- Run ${item.run}, step ${item.step}: ${item.action} — ${item.outcome}`), ''].join('\n');
   const url = URL.createObjectURL(new Blob([report], {type: 'text/markdown;charset=utf-8'}));
   const link = document.createElement('a'); link.href = url; link.download = 'agentpilot-task-report.md'; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 });

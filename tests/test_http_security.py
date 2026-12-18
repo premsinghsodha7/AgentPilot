@@ -88,6 +88,25 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/conversation/model', {'Origin': origin, 'X-AgentPilot-Token': self.server.token}, body), 200)
         self.assertEqual(chat.snapshot()['preferred_model'], 'local-test')
 
+    def test_checklist_review_requires_token_origin_and_current_run(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        session = self.server.session
+        original, old_run = session.state.copy(), session.run_id
+        session.run_id = 88
+        session.state.update(status='approval', criteria=[{'text': 'Review title', 'reviewed': False}])
+        body = json.dumps({'run_id': 88, 'index': 0, 'reviewed': True})
+        headers = {'Origin': origin, 'X-AgentPilot-Token': self.server.token}
+        try:
+            self.assertEqual(self.request('POST', '/api/criterion/review', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/criterion/review', {**headers, 'Origin': 'https://evil.example'}, body), 403)
+            self.assertFalse(session.snapshot()['criteria'][0]['reviewed'])
+            self.assertEqual(self.request('POST', '/api/criterion/review', headers, json.dumps({'run_id': 87, 'index': 0, 'reviewed': True})), 400)
+            self.assertEqual(self.request('POST', '/api/criterion/review', headers, body), 200)
+            self.assertTrue(session.snapshot()['criteria'][0]['reviewed'])
+            self.assertIsNone(session.answer)
+        finally:
+            session.state, session.run_id = original, old_run
+
     def test_conversation_instructions_require_authorized_origin(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'
         chat = self.server.conversations.get(self.server.conversations.initial_id)
