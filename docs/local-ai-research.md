@@ -17,3 +17,9 @@ Speech dependencies and model weights are not bundled or downloaded automaticall
 ## macOS OCR feasibility probe
 
 Apple's [Vision text recognition](https://developer.apple.com/documentation/vision/recognizing-text-in-images) can report text and normalized bounding boxes; Apple's framework is proprietary and is not an open-source OCR model. A synthetic image probe using the already-installed Swift and Vision framework failed in the command sandbox and did not finish in an elevated local run before it was stopped. No screen capture was used. This does not establish working OCR, platform portability, offline asset availability, or on-screen highlighting. A future integration needs an explicit source and dependency approval where applicable, bounded execution, verified offline behavior and privacy, accessible overlays, and accuracy testing on synthetic and real consented images.
+
+## Synthetic before-and-after check
+
+A browser-only pixel comparison uses equal-size snapshots, scales the longest side to at most 640 pixels and marks pixels whose largest RGB channel difference exceeds 24. It is sensitive to motion, antialiasing and scaling; it cannot decide whether an action succeeded. A local browser test with generated 400×200 images correctly reported 25.0% changed pixels and showed the changed rectangle; Clear removed the images and highlight. No real screen was captured for that check.
+
+In a separate synthetic test, the installed `qwen3.5:4b` model correctly described a black rectangle appearing on a white background in about 5.9 seconds. This single example does not establish visual reliability, OCR accuracy or task completion.
