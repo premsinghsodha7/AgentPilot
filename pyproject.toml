@@ -12,6 +12,7 @@ license = {text = "MIT"}
 
 [project.optional-dependencies]
 desktop = ["PyAutoGUI>=0.9.54,<1", "Pillow>=10,<13"]
+speech = ["faster-whisper>=1.2.1,<2", "av>=11,<19"]
 
 [project.scripts]
 agentpilot = "agentpilot.cli:main"

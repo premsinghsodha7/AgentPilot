@@ -5,6 +5,7 @@ import argparse
 import base64
 import errno
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -28,6 +29,9 @@ from .policy import allowed_url, validate_action
 from .system_info import system_capacity
 from .vision import SnapshotSession
 from .checkout import Checkout
+from .speech import SpeechSession, SystemVoice
+from .benchmark import ModelComparison
+from .local_mcp import LocalMCP
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 16_384
@@ -482,12 +486,22 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.desktop = DesktopSession(enabled=desktop_enabled)
         self.snapshots = SnapshotSession(enabled=desktop_enabled)
         self.checkout = Checkout()
+        self.speech = SpeechSession(os.environ.get('AGENTPILOT_SPEECH_PYTHON'), os.environ.get('AGENTPILOT_SPEECH_MODEL'))
+        self.voice = SystemVoice()
+        self.comparison = ModelComparison()
+        self.local_mcp = LocalMCP(f'http://127.0.0.1:{self.server_port}')
         self.mode_lock = threading.Lock()
         self.auth_lock = threading.Lock()
 
     def server_close(self):
         super().server_close()
+        if not hasattr(self, 'checkout'):
+            return  # Binding or initialization failed before resources existed.
         self.checkout.revoke()
+        self.speech.cancel()
+        self.voice.stop()
+        self.comparison.cancel()
+        self.local_mcp.disconnect()
         self.snapshots.clear()
         self.conversations.stop_all()
         self.conversations.store.close()
@@ -568,6 +582,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.server.snapshots.snapshot()); return
         if path == "/api/checkout" and self.local_host() and self.authorized():
             self.send(200, self.server.checkout.snapshot()); return
+        if path == "/api/speech" and self.local_host() and self.authorized():
+            self.send(200, self.server.speech.snapshot()); return
+        if path == "/api/voice" and self.local_host() and self.authorized():
+            self.send(200, self.server.voice.snapshot()); return
+        if path == "/api/comparison" and self.local_host() and self.authorized():
+            self.send(200, self.server.comparison.snapshot()); return
+        if path == "/api/mcp" and self.local_host() and self.authorized():
+            self.send(200, self.server.local_mcp.snapshot()); return
         if path == "/api/catalog" and self.authorized():
             try:
                 self.send(200, {"models": search_catalog(parse_qs(urlsplit(self.path).query).get("search", [""])[0])})
@@ -597,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             path = urlsplit(self.path).path
-            limit = 10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY
+            limit = 11 * 1024 * 1024 if path == '/api/speech/transcribe' and self.local_host() else (10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY)
             if not 0 < length <= limit:
                 raise ValueError("Invalid request size.")
             body = json.loads(self.rfile.read(length))
@@ -645,6 +667,36 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/checkout/start":
                 if not self.local_host(): raise ValueError('Checkout is available only on this computer.')
                 self.server.checkout.start(body.get('id'), body.get('consent'))
+            elif path == '/api/speech/transcribe':
+                if not self.local_host(): raise ValueError('Speech is available only on this computer.')
+                self.server.speech.start(body.get('audio'), body.get('consent'))
+            elif path == '/api/speech/cancel':
+                if not self.local_host(): raise ValueError('Speech is available only on this computer.')
+                self.server.speech.cancel()
+            elif path == '/api/voice/start':
+                if not self.local_host(): raise ValueError('System voice is available only on this computer.')
+                self.server.voice.start(body.get('text'), body.get('consent'))
+            elif path == '/api/voice/stop':
+                if not self.local_host(): raise ValueError('System voice is available only on this computer.')
+                self.server.voice.stop()
+            elif path == '/api/comparison/start':
+                if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
+                self.server.comparison.start(body.get('models'), body.get('consent'))
+            elif path == '/api/comparison/cancel':
+                if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
+                self.server.comparison.cancel()
+            elif path == '/api/mcp/connect':
+                if not self.local_host(): raise ValueError('MCP connections are available only on this computer.')
+                self.server.local_mcp.connect(body.get('endpoint'), body.get('consent'))
+            elif path == '/api/mcp/prepare':
+                if not self.local_host(): raise ValueError('MCP connections are available only on this computer.')
+                result.update(self.server.local_mcp.prepare(body.get('name'), body.get('arguments')))
+            elif path == '/api/mcp/call':
+                if not self.local_host(): raise ValueError('MCP connections are available only on this computer.')
+                self.server.local_mcp.call(body.get('id'), body.get('consent'))
+            elif path == '/api/mcp/disconnect':
+                if not self.local_host(): raise ValueError('MCP connections are available only on this computer.')
+                self.server.local_mcp.disconnect()
             elif path == "/api/decision":
                 if type(body.get("approved")) is not bool or type(body.get("step")) is not int or type(body.get("run_id")) is not int:
                     raise ValueError("Invalid decision.")
@@ -712,6 +764,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.desktop.clear_evidence()
                 self.server.snapshots.clear()
                 self.server.checkout.revoke()
+                self.server.speech.cancel()
+                self.server.voice.stop()
+                self.server.comparison.cancel()
+                self.server.local_mcp.disconnect()
                 if self.server.mobile_origin: self.server.mobile_token = secrets.token_urlsafe(32)
                 self.server.token = secrets.token_urlsafe(32)
                 print(f"New private local URL: http://127.0.0.1:{self.server.server_port}/#{self.server.token}", flush=True)

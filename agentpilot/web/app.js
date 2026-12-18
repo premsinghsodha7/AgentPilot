@@ -16,6 +16,8 @@ const checklistPending = new Set();
 let attachedContext = null, contextGeneration = 0, renderedMessageCount = 0, scrollRequested = false;
 let projectFiles = [], projectGeneration = 0;
 let checkoutPlan = null, checkoutTimer = null;
+let voiceAvailable = false, voicePollTimer = null;
+let mcpPlan = null, mcpTimer = null, mcpEpoch = 0, mcpToolsKey = '', mcpState = null;
 let conversationId = null, conversationEpoch = 0, conversationList = [], conversationListKey = '';
 let conversationSearchIds = null, conversationSearchEpoch = 0, conversationSearchTimer = null;
 const conversationDrafts = new Map();
@@ -155,6 +157,65 @@ $('startCheckout').addEventListener('click', async () => {
   $('startCheckout').disabled = true; $('prepareCheckout').disabled = true;
   try { await api('/api/checkout/start', {id: checkoutPlan.id, consent: true}); resetCheckoutReview(); clearTimeout(checkoutTimer); await pollCheckout(); }
   catch (err) { $('checkoutStatus').textContent = err.message; $('startCheckout').disabled = false; $('prepareCheckout').disabled = false; }
+});
+function resetMcpReview() { mcpPlan = null; $('mcpReview').hidden = true; $('mcpCallConsent').checked = false; }
+for (const id of ['mcpTool', 'mcpArguments', 'mcpEndpoint']) $(id).addEventListener('input', resetMcpReview);
+function showMcpTool() {
+  const tool = mcpState?.tools?.find(item => item.name === $('mcpTool').value);
+  $('mcpToolDetails').textContent = tool ? JSON.stringify({description: tool.description, inputSchema: tool.schema}, null, 2) : '';
+}
+$('mcpTool').addEventListener('change', () => { resetMcpReview(); showMcpTool(); });
+async function pollMcp(epoch = mcpEpoch) {
+  try {
+    const state = await api('/api/mcp'); if (epoch !== mcpEpoch) return; mcpState = state;
+    $('mcpStatus').textContent = state.message;
+    const busy = ['connecting', 'calling'].includes(state.status), key = JSON.stringify(state.tools);
+    $('mcpConnect').disabled = busy; $('mcpToolPanel').hidden = state.status !== 'ready' && state.status !== 'calling';
+    $('mcpPrepare').disabled = busy; $('mcpCall').disabled = busy;
+    if (key !== mcpToolsKey) {
+      const selected = $('mcpTool').value;
+      $('mcpTool').replaceChildren(...state.tools.map(tool => { const option = document.createElement('option'); option.value = tool.name; option.textContent = tool.name; return option; }));
+      if (state.tools.some(tool => tool.name === selected)) $('mcpTool').value = selected;
+      mcpToolsKey = key; resetMcpReview(); showMcpTool();
+    }
+    $('mcpResultPanel').hidden = !state.result; $('mcpResult').textContent = state.result || '';
+    clearTimeout(mcpTimer); if (busy) mcpTimer = setTimeout(() => pollMcp(epoch), 1200);
+  } catch (err) { if (epoch === mcpEpoch) $('mcpStatus').textContent = err.message; }
+}
+$('mcpPanel').addEventListener('toggle', () => { if ($('mcpPanel').open) pollMcp(); });
+$('mcpConnect').addEventListener('click', async () => {
+  if (!$('mcpConnectConsent').checked) { $('mcpStatus').textContent = 'Confirm the local server connection first.'; return; }
+  const epoch = ++mcpEpoch; clearTimeout(mcpTimer); resetMcpReview();
+  try { await api('/api/mcp/connect', {endpoint: $('mcpEndpoint').value, consent: true}); await pollMcp(epoch); }
+  catch (err) { if (epoch === mcpEpoch) $('mcpStatus').textContent = err.message; }
+});
+$('mcpDisconnect').addEventListener('click', async () => {
+  const epoch = ++mcpEpoch; clearTimeout(mcpTimer); resetMcpReview();
+  try { await api('/api/mcp/disconnect', {}); await pollMcp(epoch); }
+  catch (err) { if (epoch === mcpEpoch) $('mcpStatus').textContent = err.message; }
+});
+$('mcpPrepare').addEventListener('click', async () => {
+  resetMcpReview();
+  try {
+    const args = JSON.parse($('mcpArguments').value);
+    if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error('Arguments must be a JSON object.');
+    mcpPlan = await api('/api/mcp/prepare', {name: $('mcpTool').value, arguments: args});
+    $('mcpPlan').textContent = JSON.stringify({endpoint: mcpPlan.endpoint, tool: mcpPlan.name, description: mcpPlan.description, schema: mcpPlan.schema, arguments: mcpPlan.arguments}, null, 2);
+    $('mcpReview').hidden = false; $('mcpStatus').textContent = 'Review the exact call before approving.';
+  } catch (err) { $('mcpStatus').textContent = err.message; }
+});
+$('mcpCall').addEventListener('click', async () => {
+  if (!mcpPlan || !$('mcpCallConsent').checked) { $('mcpStatus').textContent = 'Confirm the exact tool call first.'; return; }
+  const epoch = mcpEpoch;
+  try { await api('/api/mcp/call', {id: mcpPlan.id, consent: true}); resetMcpReview(); await pollMcp(epoch); }
+  catch (err) { if (epoch === mcpEpoch) $('mcpStatus').textContent = err.message; }
+});
+$('mcpAttach').addEventListener('click', () => {
+  const text = mcpState?.result || '';
+  if (!text.trim() || text.length > 2500) { $('mcpStatus').textContent = 'Tool output must be nonempty and at most 2,500 characters to attach.'; return; }
+  clearContext(); attachedContext = {name: `Untrusted MCP tool output from ${$('mcpTool').value}`.slice(0, 100), text};
+  $('contextName').textContent = attachedContext.name; $('contextDetails').textContent = `${text.length.toLocaleString()} characters · ready to include`; $('contextPreview').textContent = text;
+  $('contextCard').hidden = false; $('projectPanel').open = false; $('mcpStatus').textContent = 'Output attached. Review it before sending.';
 });
 $('contextFile').addEventListener('change', async event => {
   const file = event.target.files?.[0]; clearContext(); $('composerError').textContent = '';
@@ -538,6 +599,10 @@ function renderChat(state) {
     const actions = document.createElement('div'); actions.className = 'message-actions';
     if (row.role === 'assistant') {
       article.append(renderMarkdown(row.content)); actions.append(copyControl(row.content, 'Copy reply'));
+      if (voiceAvailable) actions.append(messageAction('◖', 'Read reply with macOS system voice', async () => {
+        try { await api('/api/voice/start', {text: row.content, consent: true}); await refreshVoice(); }
+        catch (err) { $('voiceStatus').textContent = err.message; }
+      }));
       if (index > 0 && state.messages[index - 1].role === 'user') actions.append(regenerateControl(index));
     } else {
       const paragraph = document.createElement('p'); paragraph.textContent = row.content; article.append(paragraph);
@@ -813,6 +878,12 @@ async function models() {
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
+    for (const id of ['comparisonA', 'comparisonB']) {
+      const select = $(id), previousValue = select.value;
+      const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a model';
+      select.replaceChildren(placeholder, ...data.models.map(model => { const option = document.createElement('option'); option.value = model.name; option.textContent = model.name; return option; }));
+      if (data.models.some(model => model.name === previousValue)) select.value = previousValue;
+    }
     $('modelList').replaceChildren(...data.models.map(model => {
       const chip = document.createElement('div'); chip.className = 'model-chip';
       chip.append(document.createTextNode(model.name));
@@ -839,6 +910,31 @@ $('getStartedDownload').addEventListener('click', async () => {
 });
 $('getStartedStop').addEventListener('click', async () => {
   try { await api('/api/download/cancel', {}); } catch (err) { $('getStartedStatus').textContent = err.message; }
+});
+let comparisonTimer = null;
+async function pollComparison() {
+  try {
+    const state = await api('/api/comparison'); const busy = ['running', 'cancelling'].includes(state.status);
+    $('comparisonStatus').textContent = state.message; $('comparisonStart').disabled = busy; $('comparisonStop').hidden = !busy; $('comparisonStop').disabled = state.status === 'cancelling';
+    $('comparisonResults').replaceChildren(...state.results.map(result => {
+      const article = document.createElement('article'), heading = document.createElement('strong'), detail = document.createElement('p'), list = document.createElement('ul');
+      heading.textContent = result.model;
+      const allocation = typeof result.ollama_loaded_bytes === 'number' ? `${(result.ollama_loaded_bytes / 1024 ** 3).toFixed(2)} GiB` : 'unavailable';
+      detail.textContent = `${result.cases.filter(item => item.passed).length}/${result.cases.length} exact matches · Ollama-reported loaded allocation: ${allocation} · Peak RAM: not measured`;
+      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); li.textContent = `${item.name}: ${item.passed ? 'match' : 'no match'} · ${item.seconds} s · ${item.answer}`; return li; }));
+      article.append(heading, detail, list); return article;
+    }));
+    clearTimeout(comparisonTimer); if (busy) comparisonTimer = setTimeout(pollComparison, 1500);
+  } catch (err) { $('comparisonStatus').textContent = err.message; }
+}
+$('comparisonPanel').addEventListener('toggle', () => { if ($('comparisonPanel').open) pollComparison(); });
+$('comparisonStart').addEventListener('click', async () => {
+  if (!$('comparisonConsent').checked) { $('comparisonStatus').textContent = 'Confirm the synthetic comparison first.'; return; }
+  try { await api('/api/comparison/start', {models: [$('comparisonA').value, $('comparisonB').value], consent: true}); await pollComparison(); }
+  catch (err) { $('comparisonStatus').textContent = err.message; }
+});
+$('comparisonStop').addEventListener('click', async () => {
+  try { await api('/api/comparison/cancel', {}); await pollComparison(); } catch (err) { $('comparisonStatus').textContent = err.message; }
 });
 async function pollModels(generation) {
   if (generation !== pollGeneration) return;
@@ -1139,6 +1235,85 @@ $('askSnapshot').addEventListener('click', async () => {
   catch (err) { $('snapshotStatus').textContent = err.message; }
 });
 $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
+let speechAudio = null, speechStream = null, speechRecorder = null, speechTimer = null, speechPollTimer = null, speechEpoch = 0, speechShowResult = false;
+function stopMicrophone() {
+  clearTimeout(speechTimer); speechTimer = null;
+  if (speechStream) speechStream.getTracks().forEach(track => track.stop());
+  speechStream = null; $('recordSpeech').disabled = false; $('stopRecording').disabled = true;
+}
+async function pollSpeech(epoch = speechEpoch) {
+  try {
+    const state = await api('/api/speech'); if (epoch !== speechEpoch) return;
+    $('speechStatus').textContent = state.configured ? state.message : 'Local speech is not configured. See the setup guide.';
+    $('recordSpeech').disabled = !state.configured || !!speechRecorder || state.status === 'thinking';
+    $('transcribeSpeech').disabled = !state.configured || !speechAudio || state.status === 'thinking' || !!speechRecorder;
+    $('speechResult').hidden = !speechShowResult || !state.text; $('speechText').textContent = speechShowResult ? (state.text || '') : '';
+    if (state.status === 'thinking') speechPollTimer = setTimeout(() => pollSpeech(epoch), 1500);
+  } catch (err) { if (epoch === speechEpoch) $('speechStatus').textContent = err.message; }
+}
+$('voicePanel').addEventListener('toggle', () => { if ($('voicePanel').open) pollSpeech(); else if (speechRecorder) $('cancelSpeech').click(); });
+$('recordSpeech').addEventListener('click', async () => {
+  if (speechRecorder) return;
+  if (voiceAvailable) api('/api/voice/stop', {}).then(refreshVoice).catch(() => {});
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { $('speechStatus').textContent = 'Microphone recording is unavailable in this browser.'; return; }
+  const epoch = ++speechEpoch; speechAudio = null; speechShowResult = false; $('speechResult').hidden = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    if (epoch !== speechEpoch || !$('voicePanel').open) { stream.getTracks().forEach(track => track.stop()); return; }
+    speechStream = stream; const chunks = []; let bytes = 0;
+    const recorder = new MediaRecorder(stream); speechRecorder = recorder;
+    recorder.addEventListener('dataavailable', event => { if (event.data.size) { bytes += event.data.size; if (bytes <= 8_000_000) chunks.push(event.data); } });
+    recorder.addEventListener('stop', () => {
+      stopMicrophone(); if (speechRecorder === recorder) speechRecorder = null;
+      if (epoch !== speechEpoch) return;
+      if (!bytes || bytes > 8_000_000) { $('speechStatus').textContent = 'Recording was empty or exceeded 8 MB.'; return; }
+      speechAudio = new Blob(chunks, {type: recorder.mimeType}); $('speechStatus').textContent = 'Recording ready. Confirm consent and choose Transcribe.'; pollSpeech(epoch);
+    });
+    recorder.start(1000); $('recordSpeech').disabled = true; $('stopRecording').disabled = false;
+    $('speechStatus').textContent = 'Recording microphone audio. Stops after 60 seconds.';
+    speechTimer = setTimeout(() => { if (recorder.state !== 'inactive') recorder.stop(); }, 60000);
+  } catch (_) { stopMicrophone(); speechRecorder = null; $('speechStatus').textContent = 'Microphone access was denied or is unavailable.'; }
+});
+$('stopRecording').addEventListener('click', () => { if (speechRecorder?.state !== 'inactive') speechRecorder?.stop(); });
+$('speechFile').addEventListener('change', event => {
+  if (speechRecorder) { $('speechStatus').textContent = 'Stop or cancel recording first.'; event.target.value = ''; return; }
+  speechEpoch++; clearTimeout(speechPollTimer); const file = event.target.files?.[0]; speechAudio = null; speechShowResult = false; $('speechResult').hidden = true;
+  if (file && file.size > 0 && file.size <= 8_000_000) { speechAudio = file; $('speechStatus').textContent = 'Audio ready. Confirm consent and choose Transcribe.'; pollSpeech(); }
+  else $('speechStatus').textContent = 'Choose an audio file no larger than 8 MB.';
+});
+$('transcribeSpeech').addEventListener('click', async () => {
+  if (!$('speechConsent').checked || !speechAudio) { $('speechStatus').textContent = 'Choose audio and confirm local transcription first.'; return; }
+  const epoch = ++speechEpoch, audio = speechAudio; $('transcribeSpeech').disabled = true;
+  try {
+    const encoded = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(audio); });
+    if (epoch !== speechEpoch || !$('speechConsent').checked) return;
+    await api('/api/speech/transcribe', {audio: encoded, consent: true}); if (epoch !== speechEpoch) return; speechShowResult = true; await pollSpeech(epoch);
+  } catch (err) { if (epoch === speechEpoch) { $('speechStatus').textContent = err.message; $('transcribeSpeech').disabled = false; } }
+});
+$('cancelSpeech').addEventListener('click', async () => {
+  speechEpoch++; clearTimeout(speechPollTimer); speechAudio = null; speechShowResult = false; $('speechFile').value = ''; $('speechResult').hidden = true; $('speechText').textContent = '';
+  if (speechRecorder && speechRecorder.state !== 'inactive') speechRecorder.stop(); speechRecorder = null; stopMicrophone();
+  try { await api('/api/speech/cancel', {}); await pollSpeech(); } catch (err) { $('speechStatus').textContent = err.message; }
+});
+$('useSpeech').addEventListener('click', () => {
+  const text = $('speechText').textContent, input = $('chatInput'), next = input.value + (input.value.trim() ? '\n\n' : '') + text;
+  if (next.length > 4000) { $('speechStatus').textContent = 'Transcription and draft exceed 4,000 characters.'; return; }
+  input.value = next; resizeComposer(); input.focus(); $('speechStatus').textContent = 'Added to draft; review before sending.';
+});
+window.addEventListener('pagehide', () => { speechEpoch++; if (speechRecorder && speechRecorder.state !== 'inactive') speechRecorder.stop(); stopMicrophone(); });
+async function refreshVoice() {
+  try {
+    const state = await api('/api/voice');
+    if (voiceAvailable !== state.available) { voiceAvailable = state.available; if (chatCurrent) { chatPrevious = ''; renderChat(chatCurrent); } }
+    $('stopVoice').hidden = state.status !== 'speaking';
+    $('voiceStatus').textContent = state.status === 'speaking' ? 'Speaking with the macOS system voice.' : state.status === 'error' ? 'System voice playback failed.' : '';
+    clearTimeout(voicePollTimer); if (state.status === 'speaking') voicePollTimer = setTimeout(refreshVoice, 1000);
+  } catch (_) { $('stopVoice').hidden = true; }
+}
+$('stopVoice').addEventListener('click', async () => {
+  try { await api('/api/voice/stop', {}); await refreshVoice(); }
+  catch (err) { $('voiceStatus').textContent = err.message; }
+});
 $('followupForm').addEventListener('submit', async e => {
   e.preventDefault();
   try {
@@ -1203,7 +1378,7 @@ async function connect() {
     await api('/api/state');
     sessionStorage.setItem('agentpilot-token', token);
     $('pairing').hidden = true; $('workbenchHeader').hidden = false; $('workbenchMain').hidden = false; document.body.classList.add('connected'); updateSidebar();
-    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); pollModels(generation); loadMobileSetup(); loadRecipes().catch(() => { $('recipeStatus').textContent = 'Saved recipes are unavailable.'; });
+    const generation = ++pollGeneration; poll(generation); pollChat(generation); pollDownload(generation); pollDesktop(generation); pollModels(generation); loadMobileSetup(); refreshVoice(); loadRecipes().catch(() => { $('recipeStatus').textContent = 'Saved recipes are unavailable.'; });
   } catch (_) {
     sessionStorage.removeItem('agentpilot-token'); token = '';
     showPairing('Enter the current companion code to connect.');

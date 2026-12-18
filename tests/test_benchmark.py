@@ -1,0 +1,42 @@
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from agentpilot.benchmark import ModelComparison
+
+
+class ComparisonTests(unittest.TestCase):
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition() and time.monotonic() < deadline: time.sleep(.01)
+        self.assertTrue(condition())
+
+    def test_consent_validation_and_synthetic_results(self):
+        comparison = ModelComparison()
+        for models, consent in [(['a', 'b'], False), (['a', 'a:latest'], True), (['a'], True), (['a', ''], True)]:
+            with self.assertRaises(ValueError): comparison.start(models, consent)
+        calls = []
+        def request(path, payload=None, timeout=180):
+            if path == '/api/ps': return {'models': [{'name': 'a:latest', 'size': 100}, {'name': 'b:latest', 'size': 200}]}
+            calls.append(payload)
+            return {'message': {'content': '5' if '2 + 3' in payload['messages'][0]['content'] else 'READY'}}
+        with patch('agentpilot.benchmark.require_downloaded_model') as require, patch('agentpilot.benchmark._request', side_effect=request):
+            comparison.start(['a', 'b'], True)
+            self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
+        result = comparison.snapshot()['results']
+        self.assertEqual(len(calls), 4); self.assertEqual(require.call_count, 2)
+        self.assertTrue(all(case['passed'] for model in result for case in model['cases']))
+        self.assertEqual(result[0]['ollama_loaded_bytes'], 100)
+        self.assertIsNone(result[0]['peak_ram_bytes'])
+
+    def test_cancel_waits_for_inflight_and_stops_next_request(self):
+        comparison = ModelComparison(); started, release = threading.Event(), threading.Event(); calls = []
+        def request(path, payload=None, timeout=180):
+            calls.append(path); started.set(); release.wait(2); return {'message': {'content': '5'}}
+        with patch('agentpilot.benchmark.require_downloaded_model'), patch('agentpilot.benchmark._request', side_effect=request):
+            comparison.start(['a', 'b'], True); self.assertTrue(started.wait(1)); comparison.cancel()
+            self.assertEqual(comparison.snapshot()['status'], 'cancelling')
+            with self.assertRaises(ValueError): comparison.start(['a', 'b'], True)
+            release.set(); self.wait_for(lambda: comparison.snapshot()['status'] == 'idle')
+        self.assertEqual(calls, ['/api/chat']); self.assertEqual(comparison.snapshot()['results'], [])

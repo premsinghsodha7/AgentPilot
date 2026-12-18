@@ -12,4 +12,4 @@ The desktop panel now provides explicit consent, a delayed capture, preview, and
 - Recovery: preserve the pending proposal and require a person to inspect an unexpected screen before continuing; do not replay uncertain actions.
 - Model comparison: use the same synthetic tasks and explicit success criteria across models. Record setup, warm/cold runs, elapsed time, model and quantization, peak memory methodology, and human-reviewed outcomes; measurements are device-specific.
 
-No speech software, voices, or model weights are included by this research. Check sources, licenses, storage and hardware requirements before proposing any download.
+Speech dependencies and model weights are not bundled or downloaded automatically. With specific user approval, faster-whisper and its dependencies were installed in an isolated temporary environment from PyPI, and Systran/faster-whisper-tiny was downloaded from Hugging Face for a local test. PyAV is pinned below 19 because of the [upstream incompatibility](https://github.com/SYSTRAN/faster-whisper/issues/1589). Check sources, licenses, storage and hardware requirements before any additional download.
