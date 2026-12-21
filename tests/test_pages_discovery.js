@@ -13,12 +13,14 @@ function element(id) {
 }
 element('workspaceShell').hidden = true;
 let next=1; const timers=new Map(), requests=[];
+const saved = new Map([['agentpilot.lastConnectedPort', '4444']]);
 const context = {document:{getElementById:element,body:{classList:{add(){},remove(){}}}}, navigator:{userAgent:'macOS'}, location:{search:'?port=50127'}, URL, URLSearchParams, AbortController,
   fetch(url, options) { return new Promise((resolve,reject) => requests.push({url,options,resolve,reject})); },
-  window:{addEventListener(type,fn){messages[type]=fn;}}, setTimeout(fn){let id=next++;timers.set(id,fn);return id;},clearTimeout(id){timers.delete(id);}};
+  window:{localStorage:{getItem(key){return saved.get(key) || null;},setItem(key,value){saved.set(key,value);}},addEventListener(type,fn){messages[type]=fn;}}, setTimeout(fn){let id=next++;timers.set(id,fn);return id;},clearTimeout(id){timers.delete(id);}};
 vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'),context);
 (async () => {
   assert.equal(requests.length, 0, 'do not contact loopback before a click');
+  assert.equal(element('port').value, '50127', 'explicit launcher port takes precedence');
   let pending=element('connect').listeners.click();
   assert.equal(requests[0].url, 'http://127.0.0.1:50127/');
   assert.equal(requests[0].options.targetAddressSpace, 'loopback');
@@ -35,8 +37,11 @@ vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'),context);
   assert.match(element('frameStatus').textContent, /Connecting/);
   messages.message({origin:'http://127.0.0.1:50127',source:{},data:{type:'agentpilot:ready'}});
   assert.match(element('frameStatus').textContent, /Connecting/);
+  assert.equal(saved.get('agentpilot.lastConnectedPort'), '4444', 'untrusted messages must not persist a port');
   messages.message({origin:'http://127.0.0.1:50127',source:element('companion').contentWindow,data:{type:'agentpilot:ready'}});
   assert.equal(element('frameStatus').textContent, 'Local companion');
+  assert.equal(saved.get('agentpilot.lastConnectedPort'), '50127');
+  assert.equal(saved.size, 1, 'never store a pairing code');
   assert.equal(timers.size, 0);
   element('showSetup').listeners.click();
   assert.equal(element('companion').src, 'about:blank');
@@ -66,5 +71,12 @@ vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'),context);
   assert.equal(element('workspaceShell').hidden, true, 'ignore late permission response after timeout');
   element('port').value='bad';element('port').listeners.input();element('connect').listeners.click();
   assert.match(element('connectionStatus').textContent,/Enter a port/);
+  element('port').value='8765'; context.location.search='';
+  vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'), {...context});
+  assert.equal(element('port').value, '50127', 'restore the last verified port without connecting');
+  assert.equal(requests.length, 7);
+  element('port').value='8765'; context.window.localStorage={getItem(){throw new Error('blocked');},setItem(){throw new Error('blocked');}};
+  vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'), {...context});
+  assert.equal(element('port').value, '8765', 'blocked storage does not break setup');
   console.log('Pages discovery consent and handshake checks passed.');
 })().catch(error => { console.error(error); process.exitCode=1; });

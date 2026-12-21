@@ -26,4 +26,6 @@ This candidate was deployed in Pages PR #48. In a live Chrome test it showed the
 
 The diagnostic was deployed in Pages PR #49. Chrome reported loopback access blocked; after the user allowed Apps on device for the site, a live HTTPS test found an isolated in-memory companion, paired inside the frame using a synthetic code, and received `READY` from the installed Qwen 2.5 0.5B model. The user's existing companion on port 8765 also displayed its pairing form inside the website. This verifies that Chrome configuration and this local setup, not other browsers or configurations.
 
+An undeployed follow-up remembers only the last port whose companion frame sent an origin- and source-checked ready message. A launcher-supplied port takes precedence, storage failures leave the default usable, and users still select Find companion and enter their pairing code. A two-origin local rehearsal restored the port in a fresh page without connecting automatically; it did not test the change on the public HTTPS site.
+
 Per-model peak RAM remains experimental and must not be represented as reliable. Run the release checks described in [releasing.md](releasing.md), and verify the deployed page and exact installer pin before retiring earlier distribution paths.

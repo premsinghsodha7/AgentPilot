@@ -69,7 +69,12 @@ $('downloadLauncher').addEventListener('click', async event => {
 });
 $('copySetup').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('setupCommands').textContent); $('copySetup').textContent = 'Copied'; setTimeout(() => $('copySetup').textContent = 'Copy setup commands', 2000); } catch (_) { $('copySetup').textContent = 'Select and copy the commands'; } });
 const requestedPort = new URLSearchParams(location.search).get('port');
-if (requestedPort && /^[0-9]{1,5}$/.test(requestedPort) && Number(requestedPort) >= 1 && Number(requestedPort) <= 65535) $('port').value = requestedPort;
+const validPort = value => typeof value === 'string' && /^[0-9]{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
+const savedPortKey = 'agentpilot.lastConnectedPort';
+let savedPort = null;
+try { savedPort = window.localStorage.getItem(savedPortKey); } catch (_) { /* Browser storage is optional. */ }
+if (validPort(requestedPort)) $('port').value = requestedPort;
+else if (validPort(savedPort)) $('port').value = savedPort;
 let expectedOrigin = '', timeout = null, probeController = null, attempt = 0, frameLoading = false;
 function stopLooking() {
   attempt++;
@@ -118,6 +123,8 @@ $('port').addEventListener('input', () => { stopLooking(); expectedOrigin = ''; 
 $('connect').addEventListener('click', findCompanion);
 window.addEventListener('message', event => {
   if (!frameLoading || event.origin !== expectedOrigin || event.source !== $('companion').contentWindow || !event.data || event.data.type !== 'agentpilot:ready') return;
+  // Remember only the port, never a pairing code, and only after the origin-checked ready message.
+  try { window.localStorage.setItem(savedPortKey, new URL(expectedOrigin).port); } catch (_) { /* Browser storage is optional. */ }
   stopLooking(); $('welcome').hidden = true; $('workspaceShell').hidden = false; document.body.classList.add('workspace-open');
   $('frameStatus').textContent = 'Local companion';
   $('connectionStatus').textContent = 'Companion found. Enter its private code inside the local frame.';
