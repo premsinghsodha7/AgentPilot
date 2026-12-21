@@ -11,10 +11,27 @@ FIXTURE = '''<!doctype html><html><head><meta charset="utf-8"><title>Practice re
 <script>document.querySelector('#prepare').onclick=()=>{document.querySelector('#status').textContent='Prepared';document.querySelector('#confirm').disabled=false};
 document.querySelector('#confirm').onclick=()=>{document.querySelector('#status').textContent='Confirmed'};</script></body></html>'''
 TASK = 'In this practice page, prepare the report and then confirm it. Stop when the status says Confirmed.'
+INVOICE_FIXTURE = '''<!doctype html><html><head><meta charset="utf-8"><title>Practice invoice</title></head>
+<body style="font:24px system-ui;padding:40px"><h1>Practice invoice</h1><p id="status">Not reviewed</p>
+<p id="invoice">Review the invoice to reveal its code.</p><button id="review" style="font:24px;padding:16px">Review invoice</button>
+<button id="a" style="font:24px;padding:16px" disabled>Choose 4821</button>
+<button id="b" style="font:24px;padding:16px" disabled>Choose 8392</button>
+<button id="confirm" style="font:24px;padding:16px" disabled>Confirm invoice</button>
+<script>let choice=''; document.querySelector('#review').onclick=()=>{document.querySelector('#invoice').textContent='Invoice code: 4821';document.querySelector('#a').disabled=false;document.querySelector('#b').disabled=false;document.querySelector('#status').textContent='Reviewed'};
+for (const [id,code] of [['a','4821'],['b','8392']]) document.querySelector('#'+id).onclick=()=>{choice=code;document.querySelector('#status').textContent='Selected '+code;document.querySelector('#confirm').disabled=false};
+document.querySelector('#confirm').onclick=()=>{document.querySelector('#status').textContent='Confirmed '+choice};</script></body></html>'''
+TASKS = {
+    'report': {'name': 'Prepare and confirm report', 'html': FIXTURE, 'task': TASK, 'goal': 'Confirmed', 'labels': ('Prepare report', 'Confirm report')},
+    'invoice': {'name': 'Review and confirm invoice code', 'html': INVOICE_FIXTURE,
+                'task': 'Review the practice invoice, choose its displayed code, then confirm the invoice.',
+                'goal': 'Confirmed 4821', 'labels': ('Review invoice', 'Choose 4821', 'Choose 8392', 'Confirm invoice')},
+}
 
 
-def run_agent_task(model, cancelled=lambda: False, proposer=propose):
-    """Run only clicks on two fixture buttons; no network or persistent profile."""
+def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='report'):
+    """Run only clicks on fixture buttons; no network or persistent profile."""
+    if task_id not in TASKS: raise ValueError('Unknown practice task')
+    spec = TASKS[task_id]
     from playwright.sync_api import sync_playwright
     started = time.perf_counter(); history = []; error = None
     with sync_playwright() as playwright:
@@ -23,25 +40,27 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose):
         context.route('**/*', lambda route: route.abort())
         page = context.new_page()
         try:
-            page.set_content(FIXTURE, wait_until='load')
-            for _ in range(5):
+            page.set_content(spec['html'], wait_until='load')
+            for _ in range(6):
                 if cancelled(): break
                 controls = visible_controls(page)
-                proposal = proposer('http://127.0.0.1:11434', model, TASK, page.screenshot(type='png', animations='disabled'), history, controls=controls)
+                proposal = proposer('http://127.0.0.1:11434', model, spec['task'], page.screenshot(type='png', animations='disabled'), history, controls=controls)
                 if cancelled(): break
                 if not isinstance(proposal, dict): error = 'Malformed proposal'; break
                 if proposal.get('action') == 'finish': break
                 target = proposal.get('target')
                 if isinstance(target, str) and target.isascii() and target.isdigit() and len(target) <= 3: target = int(target)
-                matches = [item for item in controls if item['id'] == target and item['label'] in ('Prepare report', 'Confirm report')]
+                matches = [item for item in controls if item['id'] == target and item['label'] in spec['labels']]
                 if proposal.get('action') != 'click' or type(target) is not int or len(matches) != 1:
                     error = 'Proposal was outside the fixture click allowlist'; break
                 chosen = matches[0]
                 page.mouse.click(chosen['x'], chosen['y'])
-                history.append({'action': {'action': 'click', 'target': target}, 'outcome': 'executed'})
-                if page.locator('#status').inner_text() == 'Confirmed': break
-            success = page.locator('#status').inner_text() == 'Confirmed'
-            return {'name': 'Prepare and confirm report', 'passed': success, 'steps': len(history),
-                    'seconds': round(time.perf_counter() - started, 3), 'error': error}
+                history.append({'action': {'action': 'click', 'target': target, 'label': chosen['label']}, 'outcome': 'executed'})
+                if page.locator('#status').inner_text() == spec['goal']: break
+            final = page.locator('#status').inner_text()
+            success = final == spec['goal']
+            return {'name': spec['name'], 'passed': success, 'steps': len(history),
+                    'seconds': round(time.perf_counter() - started, 3), 'error': error,
+                    'trace': [entry['action']['label'] for entry in history], 'final': final}
         finally:
             context.close(); browser.close()

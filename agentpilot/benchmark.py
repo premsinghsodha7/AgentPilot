@@ -6,7 +6,7 @@ import urllib.request
 
 from .model import require_downloaded_model
 from .memory_sample import RssSampler
-from .agent_benchmark import run_agent_task
+from .agent_benchmark import TASKS, run_agent_task
 
 CASES = [('Arithmetic', 'Reply with only the number: 2 + 3 = ?', '5'),
          ('Exact text', 'Reply with only this word in uppercase: ready', 'READY'),
@@ -47,7 +47,7 @@ class ModelComparison:
             if self.status in ('running', 'cancelling'): raise ValueError('A comparison is already running.')
             self.generation += 1; generation = self.generation; self.cancelled = False
             self.completed = 0
-            self.mode = mode; self.total = 2 if mode == 'agent' else 2 * len(CASES)
+            self.mode = mode; self.total = 2 * (len(TASKS) if mode == 'agent' else len(CASES))
             self.status, self.message, self.results = 'running', 'Running synthetic prompts locally.', []
         threading.Thread(target=self._run, args=(generation, models), daemon=True).start()
 
@@ -72,14 +72,20 @@ class ModelComparison:
                         if self.cancelled or self.generation != generation: break
                         self.completed += 1
                 if self.mode == 'agent':
-                    with self.lock: self.message = f'Running isolated browser task with {model} ({self.completed + 1} of {self.total}).'
-                    try:
-                        task = run_agent_task(model, cancelled=lambda: self.cancelled or self.generation != generation)
-                    except Exception:
-                        task = {'name': 'Prepare and confirm report', 'passed': None, 'steps': 0, 'seconds': None, 'error': 'Unavailable: model or isolated browser failed; check vision support and Chromium.'}
-                    cases.append({'name': task['name'], 'answer': task['error'] or f"{task['steps']} executed steps", 'passed': task['passed'], 'seconds': task['seconds']})
-                    with self.lock:
-                        if not self.cancelled and self.generation == generation: self.completed += 1
+                    for task_id, spec in TASKS.items():
+                        with self.lock:
+                            if self.cancelled or self.generation != generation: break
+                            self.message = f"Running {spec['name']} with {model} ({self.completed + 1} of {self.total})."
+                        try:
+                            task = run_agent_task(model, cancelled=lambda: self.cancelled or self.generation != generation, task_id=task_id)
+                        except Exception:
+                            task = {'name': spec['name'], 'passed': None, 'steps': 0, 'seconds': None, 'error': 'Unavailable: model or isolated browser failed; check vision support and Chromium.'}
+                        explanation = task['error'] or f"{task['steps']} executed steps"
+                        if task.get('trace'): explanation += ' · ' + ' → '.join(task['trace'])
+                        if task.get('final'): explanation += ' · Final state: ' + task['final']
+                        cases.append({'name': task['name'], 'answer': explanation, 'passed': task['passed'], 'seconds': task['seconds']})
+                        with self.lock:
+                            if not self.cancelled and self.generation == generation: self.completed += 1
                 sampler.stop(); peak, samples = sampler.peak, sampler.samples; sampler = None
                 with self.lock:
                     if self.cancelled or self.generation != generation: break

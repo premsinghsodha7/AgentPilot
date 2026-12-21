@@ -71,13 +71,13 @@ class ComparisonTests(unittest.TestCase):
 
     def test_agent_mode_compares_fixture_outcomes(self):
         comparison = ModelComparison()
-        def task(model, cancelled):
+        def task(model, cancelled, task_id):
             return {'name': 'Practice', 'passed': model == 'a', 'steps': 2, 'seconds': 1, 'error': None}
         with patch('agentpilot.benchmark.require_downloaded_model'), patch('agentpilot.benchmark.run_agent_task', side_effect=task), patch('agentpilot.benchmark._request', return_value={'models': []}):
             comparison.start(['a', 'b'], True, 'agent')
             self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
         state = comparison.snapshot()
-        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 2, 2))
+        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 4, 4))
         self.assertEqual([row['cases'][0]['passed'] for row in state['results']], [True, False])
         with self.assertRaises(ValueError): comparison.start(['a', 'b'], True, 'invalid')
 
