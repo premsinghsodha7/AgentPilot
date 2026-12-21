@@ -1,8 +1,11 @@
 import os
 import sys
 import unittest
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from agentpilot.macos_footprint import process_footprint, process_peak_footprint
+from agentpilot.macos_footprint import FootprintObserver, process_footprint, process_peak_footprint
 
 
 class FootprintTests(unittest.TestCase):
@@ -17,3 +20,14 @@ class FootprintTests(unittest.TestCase):
         self.assertGreater(state['start'], 0)
         self.assertGreater(state['peak_bytes'], 0)
         self.assertGreaterEqual(process_peak_footprint(os.getpid()), state['peak_bytes'])
+
+    def test_observer_reports_largest_single_process_not_sum(self):
+        def footprint(pid): return {'start': pid * 10, 'peak_bytes': {10: 100, 11: 200, 20: 900}[pid]}
+        with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n11 10\n20 1\n')):
+            observer = FootprintObserver(10, interval=.01); observer.start()
+            deadline = time.monotonic() + 2
+            while not observer.samples and time.monotonic() < deadline: time.sleep(.01)
+            result = observer.stop()
+        self.assertGreater(result['samples'], 0)
+        self.assertEqual(result['observed_processes'], 2)
+        self.assertEqual(result['largest_single_process_peak_bytes'], 200)

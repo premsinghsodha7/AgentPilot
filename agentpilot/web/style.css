@@ -104,3 +104,8 @@ body{background:radial-gradient(ellipse at 70% -20%,#345244 0,transparent 43%),r
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.prompt-starters button,.new-chat,.composer #chatSend{transition:none}}
 /* Keep the composer compact on narrow screens without hiding tools. */
 @media(max-width:500px){.composer>.chat-instructions:not([open]),.composer>.project-panel:not([open]),.composer>.voice-panel:not([open]){margin:2px 2px 2px 0}.composer>.chat-instructions:not([open]) summary,.composer>.project-panel:not([open]) summary,.composer>.voice-panel:not([open]) summary{padding:5px 6px;font-size:11px;line-height:1.25}.chat-panel:not(.has-content) .chat-top{margin-bottom:20px}.prompt-starters{gap:5px}.prompt-starters button{padding:7px 9px;font-size:11px}}
+/* Depth for benchmark evidence and task review, with readable surface boundaries. */
+.model-comparison{background:linear-gradient(150deg,#283b30,#1c2921);border-color:#6a8673;border-radius:18px;box-shadow:inset 0 1px #ffffff24,0 6px 0 #121b15,0 18px 32px #0005}
+.model-comparison article{background:linear-gradient(145deg,#304537,#202e25);border-color:#617b68;border-radius:14px;box-shadow:inset 0 1px #ffffff1a,0 5px 12px #0003}
+.model-comparison progress{display:block;width:100%;height:9px;margin:12px 0;accent-color:#b1dbb6}
+.model-comparison summary:focus-visible,.model-comparison button:focus-visible,.model-comparison select:focus-visible{outline:2px solid #c0edc9;outline-offset:3px}

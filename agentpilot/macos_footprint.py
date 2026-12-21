@@ -3,7 +3,9 @@
 This is not a per-model, process-tree, system RAM, or GPU peak measurement.
 """
 import ctypes
+import subprocess
 import sys
+import threading
 
 _NAMES = ('user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size '
           'resident_size phys_footprint proc_start_abstime proc_exit_abstime child_user_time '
@@ -36,3 +38,50 @@ def process_footprint(pid):
 def process_peak_footprint(pid):
     sample = process_footprint(pid)
     return None if sample is None else sample['peak_bytes']
+
+
+class FootprintObserver:
+    """Observe individual process high-water values in an owned process tree.
+
+    Does not sum non-simultaneous maxima and cannot detect every short-lived child.
+    """
+    def __init__(self, root_pid, interval=0.1):
+        if type(root_pid) is not int or root_pid <= 0: raise ValueError('A positive root PID is required.')
+        self.root_pid = root_pid; self.interval = interval; self.stop_event = threading.Event()
+        self.records = {}; self.samples = 0; self.root_start = None; self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        initial = process_footprint(self.root_pid)
+        if initial is None: self.error = 'Root process footprint unavailable.'; return
+        self.root_start = initial['start']
+        while not self.stop_event.is_set():
+            current = process_footprint(self.root_pid)
+            if current is None or current['start'] != self.root_start: break
+            try:
+                output = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=3, check=True).stdout
+                rows = []
+                for line in output.splitlines():
+                    parts = line.split()
+                    if len(parts) == 2 and all(part.isascii() and part.isdigit() for part in parts): rows.append(tuple(map(int, parts)))
+                pids = {self.root_pid}
+                while True:
+                    expanded = pids | {pid for pid, parent in rows if parent in pids}
+                    if expanded == pids: break
+                    pids = expanded
+                for pid in pids:
+                    item = process_footprint(pid)
+                    if pid == self.root_pid and item and item['start'] != self.root_start:
+                        self.error = 'Root process identity changed.'; self.stop_event.set(); break
+                    if item:
+                        key = (pid, item['start'])
+                        self.records[key] = max(self.records.get(key, 0), item['peak_bytes'])
+                self.samples += 1
+            except (OSError, subprocess.SubprocessError): self.error = 'Process-tree listing unavailable.'; break
+            self.stop_event.wait(self.interval)
+
+    def start(self): self.thread.start()
+    def stop(self):
+        self.stop_event.set(); self.thread.join(timeout=4)
+        return {'samples': self.samples, 'observed_processes': len(self.records),
+                'largest_single_process_peak_bytes': max(self.records.values(), default=None), 'error': self.error}
