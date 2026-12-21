@@ -931,7 +931,7 @@ async function pollMemoryProbe() {
       const bytes = observation.inference_sampled_tree_footprint_bytes;
       const sampled = typeof bytes === 'number' ? `${(bytes / 1024 ** 2).toFixed(1)} MiB` : 'unavailable';
       const count = Number.isInteger(observation.inference_samples) ? observation.inference_samples : 0;
-      output.textContent = `Model: ${result.model}\nSynthetic response: ${result.matched_expected ? 'exact match' : 'different response'} (${result.elapsed_seconds} s)\nHighest sampled process-tree footprint during inference: ${sampled}\nComplete samples during inference: ${count}${count > 0 && count < 3 ? ' · limited sampling' : ''}\n${observation.error || 'Includes runtime overhead; this is not a guaranteed per-model, total RAM, or GPU peak.'}`;
+      output.textContent = `Model: ${result.model}\nSynthetic responses: ${result.matched_expected ? 'all exact matches' : 'at least one different response'} (${result.inference_runs || 1} requests, ${result.elapsed_seconds} s total)\nHighest sampled process-tree footprint during inference: ${sampled}\nComplete samples during inference: ${count}${count > 0 && count < 9 ? ' · limited sampling' : ''}\n${observation.error || 'Includes runtime overhead; this is not a guaranteed per-model, total RAM, or GPU peak.'}`;
     } else output.textContent = '';
     clearTimeout(memoryProbeTimer); if (busy) memoryProbeTimer = setTimeout(pollMemoryProbe, 1000);
   } catch (err) { if (epoch === memoryProbeEpoch) $('memoryProbeStatus').textContent = err.message; }

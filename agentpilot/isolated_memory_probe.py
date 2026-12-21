@@ -10,7 +10,7 @@ from .macos_footprint import FootprintObserver
 
 
 def run_probe(model, consent):
-    """Run one synthetic local prompt in a disposable single-model Ollama instance.
+    """Run three synthetic local prompts in a disposable single-model Ollama instance.
 
     Sampled footprints include runtime overhead and can miss short-lived processes,
     shared pages and GPU memory. No data from the user's sessions is used.
@@ -26,33 +26,41 @@ def run_probe(model, consent):
             if not observer.wait_for_sample():
                 raise RuntimeError('Could not establish a process-tree sample before inference.')
             payload = {'model': model, 'stream': False, 'think': False,
-                       'options': {'num_predict': 16, 'temperature': 0},
-                       'messages': [{'role': 'user', 'content': 'Reply with the single word READY.'}]}
+                       'options': {'num_predict': 96, 'temperature': 0},
+                       'messages': [{'role': 'user', 'content': 'Reply with the word READY repeated 32 times, separated by spaces. Nothing else.'}]}
             request = urllib.request.Request(isolated.url + '/api/chat', data=json.dumps(payload).encode(),
                                              headers={'Content-Type': 'application/json'})
-            started = time.monotonic()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(request, timeout=120) as response:
-                raw = response.read(1_000_001)
-            finished = time.monotonic()
-            if len(raw) > 1_000_000: raise ValueError('Model response exceeds the local probe limit.')
-            data = json.loads(raw)
-            if not isinstance(data, dict) or data.get('done') is not True or data.get('model') != model:
-                raise ValueError('The isolated model did not return a complete matching response.')
-            content = data.get('message', {}).get('content')
-            if not isinstance(content, str) or not content.strip():
-                raise ValueError('The isolated model returned no text.')
-            elapsed = finished - started
+            windows, replies = [], []
+            for _ in range(3):
+                started = time.monotonic()
+                with opener.open(request, timeout=120) as response:
+                    raw = response.read(1_000_001)
+                finished = time.monotonic()
+                windows.append((started, finished))
+                if len(raw) > 1_000_000: raise ValueError('Model response exceeds the local probe limit.')
+                data = json.loads(raw)
+                if not isinstance(data, dict) or data.get('done') is not True or data.get('model') != model:
+                    raise ValueError('The isolated model did not return a complete matching response.')
+                content = data.get('message', {}).get('content')
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError('The isolated model returned no text.')
+                replies.append(content)
+            elapsed = sum(end - start for start, end in windows)
         finally:
             observed = observer.stop()
-        window = observer.summarize_window(started, finished)
-        observed['inference_samples'] = None if window is None else window['samples']
-        observed['inference_sampled_tree_footprint_bytes'] = None if window is None or observed['error'] else window['sampled_tree_footprint_bytes']
-        if window is not None and window['samples'] == 0 and observed['error'] is None:
-            observed['error'] = 'No complete process-tree sample was captured during inference.'
+        summaries = [observer.summarize_window(start, end) for start, end in windows]
+        complete = all(summary is not None for summary in summaries)
+        observed['inference_samples'] = sum(s['samples'] for s in summaries) if complete else None
+        observed['inference_runs_without_samples'] = sum(s['samples'] == 0 for s in summaries) if complete else None
+        maxima = [s['sampled_tree_footprint_bytes'] for s in summaries if s is not None and s['sampled_tree_footprint_bytes'] is not None]
+        observed['inference_sampled_tree_footprint_bytes'] = max(maxima, default=None) if complete and not observed['error'] else None
+        if complete and observed['inference_runs_without_samples'] and observed['error'] is None:
+            observed['error'] = 'At least one inference had no complete process-tree sample; measurement is incomplete.'
+            observed['inference_sampled_tree_footprint_bytes'] = None
             observed['sampled_tree_footprint_bytes'] = None
             observed['largest_single_process_peak_bytes'] = None
-    return {'model': model, 'reply': content[:120], 'matched_expected': content.strip() == 'READY', 'elapsed_seconds': round(elapsed, 3),
+    return {'model': model, 'reply': replies[-1][:120], 'matched_expected': all(reply.split() == ['READY'] * 32 for reply in replies), 'inference_runs': len(replies), 'elapsed_seconds': round(elapsed, 3),
             'peak_ram_bytes': None, 'observation': observed,
             'method': 'experimental sequential process-tree footprint samples; not a guaranteed per-model or GPU peak'}
 
