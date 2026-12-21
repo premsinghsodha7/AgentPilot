@@ -104,6 +104,14 @@ async function findCompanion() {
     if (current !== attempt) return;
     stopLooking(); expectedOrigin = '';
     $('connectionStatus').textContent = 'Could not reach the companion. Check its port and allow access to apps on this device in your browser, then retry.';
+    const failedAttempt = attempt;
+    try {
+      if (!navigator.permissions?.query) return;
+      const permission = await navigator.permissions.query({name: 'loopback-network'});
+      if (failedAttempt !== attempt) return;
+      if (permission.state === 'denied') $('connectionStatus').textContent = 'Your browser reports that access to apps on this device is blocked. Allow loopback or local network access for this site in your browser site settings, then retry.';
+      else if (permission.state === 'granted') $('connectionStatus').textContent = 'Browser loopback permission is allowed, but the connection failed. Check that the companion is running on this port and check browser or device network policies, then retry.';
+    } catch (_) { /* This browser may not expose the granular permission state. */ }
   }
 }
 $('port').addEventListener('input', () => { stopLooking(); expectedOrigin = ''; $('connectionStatus').textContent = 'Port changed. Select Find companion to try again.'; });
