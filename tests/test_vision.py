@@ -82,8 +82,10 @@ class SnapshotTests(unittest.TestCase):
         def respond(request, timeout):
             seen.append(request)
             return io.BytesIO(json.dumps({'message': {'content': 'Visible difference'}}).encode())
-        with patch('agentpilot.vision.require_downloaded_model') as check, patch('urllib.request.urlopen', side_effect=respond):
+        with patch('agentpilot.vision.require_downloaded_model') as check, patch('urllib.request.build_opener') as build:
+            build.return_value.open.side_effect = respond
             self.assertEqual(ask_snapshots('local', 'What changed?', [PNG, PNG + b'after']), 'Visible difference')
+        self.assertEqual(build.call_args.args[0].proxies, {})
         check.assert_called_once_with('local')
         self.assertEqual(seen[0].full_url, 'http://127.0.0.1:11434/api/chat')
         message = json.loads(seen[0].data)['messages'][-1]
