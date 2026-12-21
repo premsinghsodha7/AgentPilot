@@ -33,6 +33,7 @@ def run_probe(model, consent):
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(request, timeout=120) as response:
                 raw = response.read(1_000_001)
+            finished = time.monotonic()
             if len(raw) > 1_000_000: raise ValueError('Model response exceeds the local probe limit.')
             data = json.loads(raw)
             if not isinstance(data, dict) or data.get('done') is not True or data.get('model') != model:
@@ -40,9 +41,16 @@ def run_probe(model, consent):
             content = data.get('message', {}).get('content')
             if not isinstance(content, str) or not content.strip():
                 raise ValueError('The isolated model returned no text.')
-            elapsed = time.monotonic() - started
+            elapsed = finished - started
         finally:
             observed = observer.stop()
+        window = observer.summarize_window(started, finished)
+        observed['inference_samples'] = None if window is None else window['samples']
+        observed['inference_sampled_tree_footprint_bytes'] = None if window is None or observed['error'] else window['sampled_tree_footprint_bytes']
+        if window is not None and window['samples'] == 0 and observed['error'] is None:
+            observed['error'] = 'No complete process-tree sample was captured during inference.'
+            observed['sampled_tree_footprint_bytes'] = None
+            observed['largest_single_process_peak_bytes'] = None
     return {'model': model, 'reply': content[:120], 'matched_expected': content.strip() == 'READY', 'elapsed_seconds': round(elapsed, 3),
             'peak_ram_bytes': None, 'observation': observed,
             'method': 'experimental sequential process-tree footprint samples; not a guaranteed per-model or GPU peak'}

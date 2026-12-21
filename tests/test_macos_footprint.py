@@ -124,3 +124,8 @@ class FootprintTests(unittest.TestCase):
             observer = FootprintObserver(10); observer.start()
             self.assertFalse(observer.wait_for_sample(timeout=1))
             self.assertIn('unavailable', observer.stop()['error'])
+
+    def test_counts_only_samples_fully_inside_inference_window(self):
+        observer = FootprintObserver(10)
+        observer.sample_intervals = [(0.0, 1.1, 900), (1.1, 1.9, 100), (1.9, 2.1, 800)]
+        self.assertEqual(observer.summarize_window(1.0, 2.0), {'samples': 1, 'sampled_tree_footprint_bytes': 100})

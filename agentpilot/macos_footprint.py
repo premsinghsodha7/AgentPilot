@@ -6,6 +6,7 @@ import ctypes
 import subprocess
 import sys
 import threading
+import time
 
 _NAMES = ('user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size '
           'resident_size phys_footprint proc_start_abstime proc_exit_abstime child_user_time '
@@ -51,6 +52,7 @@ class FootprintObserver:
         if type(root_pid) is not int or root_pid <= 0: raise ValueError('A positive root PID is required.')
         self.root_pid = root_pid; self.interval = interval; self.stop_event = threading.Event()
         self.records = {}; self.pid_starts = {}; self.samples = 0; self.sampled_tree_footprint_bytes = None; self.root_start = None; self.error = None
+        self.sample_intervals = []
         self.ready_event = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -64,6 +66,7 @@ class FootprintObserver:
                 self.error = 'Root process exited or changed; observation is incomplete.'
                 break
             try:
+                sample_start = time.monotonic()
                 output = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=3, check=True).stdout
                 rows = []
                 for line in output.splitlines():
@@ -96,6 +99,9 @@ class FootprintObserver:
                         key = (pid, item['start'])
                         self.records[key] = max(self.records.get(key, 0), item['peak_bytes'])
                 if self.error: break
+                if len(self.sample_intervals) >= 10000:
+                    self.error = 'Sample history limit reached; observation is incomplete.'; break
+                self.sample_intervals.append((sample_start, time.monotonic(), total))
                 self.samples += 1
                 self.sampled_tree_footprint_bytes = max(self.sampled_tree_footprint_bytes or 0, total)
                 self.ready_event.set()
@@ -107,6 +113,11 @@ class FootprintObserver:
     def wait_for_sample(self, timeout=5):
         """Wait until one complete sample or a failure; never starts inference."""
         return self.ready_event.wait(timeout) and self.samples > 0 and self.error is None and self.thread.is_alive()
+    def summarize_window(self, started, finished):
+        """Summarize fully enclosed samples after the observer has stopped."""
+        if self.thread.is_alive(): return None
+        totals = [total for start, end, total in self.sample_intervals if start >= started and end <= finished]
+        return {'samples': len(totals), 'sampled_tree_footprint_bytes': max(totals, default=None)}
     def stop(self):
         self.stop_event.set(); self.thread.join(timeout=4)
         if self.thread.is_alive():
