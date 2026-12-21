@@ -70,27 +70,49 @@ $('downloadLauncher').addEventListener('click', async event => {
 $('copySetup').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('setupCommands').textContent); $('copySetup').textContent = 'Copied'; setTimeout(() => $('copySetup').textContent = 'Copy setup commands', 2000); } catch (_) { $('copySetup').textContent = 'Select and copy the commands'; } });
 const requestedPort = new URLSearchParams(location.search).get('port');
 if (requestedPort && /^[0-9]{1,5}$/.test(requestedPort) && Number(requestedPort) >= 1 && Number(requestedPort) <= 65535) $('port').value = requestedPort;
-let expectedOrigin = '', timer = null, timeout = null;
-function stopLooking() { if (timer !== null) clearInterval(timer); if (timeout !== null) clearTimeout(timeout); timer = null; timeout = null; }
-function findCompanion() {
-  const port = Number($('port').value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) { stopLooking(); $('openLocalCompanion').hidden = true; $('connectionStatus').textContent = 'Enter a port from 1 to 65535.'; return; }
-  stopLooking(); expectedOrigin = `http://127.0.0.1:${port}`;
-  $('openLocalCompanion').href = expectedOrigin + '/'; $('openLocalCompanion').hidden = false;
-  $('connectionStatus').textContent = 'Looking for the companion. Start it and allow local-network access if asked.';
-  $('welcome').hidden = true; $('workspaceShell').hidden = false; document.body.classList.add('workspace-open');
-  $('frameStatus').textContent = 'Connecting to the local companion. Use Connection help to cancel.';
-  const probe = () => { $('companion').src = expectedOrigin + '/'; };
-  probe(); timer = setInterval(probe, 5000);
-  timeout = setTimeout(() => { stopLooking(); expectedOrigin = ''; $('welcome').hidden = false; $('workspaceShell').hidden = true; document.body.classList.remove('workspace-open'); $('connectionStatus').textContent = 'The embedded companion did not respond. Check its port and browser local-network permission, or open it directly below and enter the code there.'; }, 15000);
+let expectedOrigin = '', timeout = null, probeController = null, attempt = 0, frameLoading = false;
+function stopLooking() {
+  attempt++;
+  frameLoading = false;
+  if (timeout !== null) clearTimeout(timeout);
+  if (probeController) probeController.abort();
+  timeout = null; probeController = null;
 }
-$('port').addEventListener('input', () => { stopLooking(); expectedOrigin = ''; $('openLocalCompanion').hidden = true; $('connectionStatus').textContent = 'Port changed. Select Find companion to try again.'; });
+async function findCompanion() {
+  const port = Number($('port').value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { stopLooking(); expectedOrigin = ''; $('connectionStatus').textContent = 'Enter a port from 1 to 65535.'; return; }
+  stopLooking(); expectedOrigin = `http://127.0.0.1:${port}`;
+  const current = attempt, controller = new AbortController(); probeController = controller;
+  $('companion').src = 'about:blank';
+  $('connectionStatus').textContent = 'Requesting access to the companion. Allow access to apps on this device if your browser asks.';
+  timeout = setTimeout(() => {
+    if (current !== attempt) return;
+    stopLooking(); expectedOrigin = ''; $('companion').src = 'about:blank'; $('welcome').hidden = false; $('workspaceShell').hidden = true;
+    document.body.classList.remove('workspace-open');
+    $('connectionStatus').textContent = 'Connection timed out. Check that the companion is running on this port and that browser access to apps on this device is allowed, then retry.';
+  }, 30000);
+  try {
+    // The opaque response is not evidence of a companion. It only initiates the
+    // browser permission request; the origin-checked frame handshake proves readiness.
+    await fetch(expectedOrigin + '/', {method: 'GET', mode: 'no-cors', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', targetAddressSpace: 'loopback', signal: controller.signal});
+    if (current !== attempt) return;
+    probeController = null;
+    $('welcome').hidden = true; $('workspaceShell').hidden = false; document.body.classList.add('workspace-open');
+    $('frameStatus').textContent = 'Connecting to the local companion. Use Connection help to cancel.';
+    frameLoading = true; $('companion').src = expectedOrigin + '/';
+  } catch (_) {
+    if (current !== attempt) return;
+    stopLooking(); expectedOrigin = '';
+    $('connectionStatus').textContent = 'Could not reach the companion. Check its port and allow access to apps on this device in your browser, then retry.';
+  }
+}
+$('port').addEventListener('input', () => { stopLooking(); expectedOrigin = ''; $('connectionStatus').textContent = 'Port changed. Select Find companion to try again.'; });
 $('connect').addEventListener('click', findCompanion);
 window.addEventListener('message', event => {
-  if (event.origin !== expectedOrigin || event.source !== $('companion').contentWindow || !event.data || event.data.type !== 'agentpilot:ready') return;
+  if (!frameLoading || event.origin !== expectedOrigin || event.source !== $('companion').contentWindow || !event.data || event.data.type !== 'agentpilot:ready') return;
   stopLooking(); $('welcome').hidden = true; $('workspaceShell').hidden = false; document.body.classList.add('workspace-open');
   $('frameStatus').textContent = 'Local companion';
   $('connectionStatus').textContent = 'Companion found. Enter its private code inside the local frame.';
 });
-$('showSetup').addEventListener('click', () => { stopLooking(); expectedOrigin = ''; $('welcome').hidden = false; $('workspaceShell').hidden = true; document.body.classList.remove('workspace-open'); $('connectionStatus').textContent = 'Connection help is open. Select Find companion to reconnect.'; });
+$('showSetup').addEventListener('click', () => { stopLooking(); expectedOrigin = ''; $('companion').src = 'about:blank'; $('welcome').hidden = false; $('workspaceShell').hidden = true; document.body.classList.remove('workspace-open'); $('connectionStatus').textContent = 'Connection help is open. Select Find companion to reconnect.'; });
 $('connectionStatus').textContent = 'Start the companion, then select Find companion. Your browser may ask to access apps on this device.';
