@@ -1,0 +1,11 @@
+# Proposed Agent Workbench Studio handoff
+
+This document is a proposal, not an implemented integration or an authentication protocol. AgentPilot does not currently expose a dedicated Studio integration or a user-reviewed result API.
+
+A future handoff can carry a short task, an HTTPS starting URL, one to ten exact allowed hostnames, a locally installed model choice, and a step limit. The receiving AgentPilot UI must display these as untrusted proposed values and require the user to review and explicitly start the session. AgentPilot's existing browser session accepts a task of up to 4,000 characters, validates the initial HTTPS URL against exact hosts, rejects IP literal targets and nonstandard HTTPS ports, and limits a session to 1–50 steps. A started task uses its isolated browser and retains AgentPilot's individual action review. The start call does not itself establish that an external request was approved by a human.
+
+Do not pass an AgentPilot pairing token, API key, browser cookies, private project files, or screenshots through the proposal. The companion's local HTTP API requires its own token and origin checks; a separate Studio origin is not authorized to call it directly. A safe future bridge needs a separately designed, explicit consent and authentication boundary, replay protection, and tests against cross-origin requests. A local file or pasted proposal must be treated as untrusted input; importing it must never itself start a browser session or approve an action.
+
+The current workbench holds one active browser session at a time and can return a model's completion text and optional human checklist marks. Neither is proof of task success. Before sending anything back to Studio, show the exact result to the user and obtain separate consent; exclude screenshots, page contents, and other potentially sensitive data by default. Do not let a coordinator approve proposed actions, enable desktop control, expand an allowlist, or run MCP tools on the user's behalf.
+
+Verification for a future adapter should cover malformed or oversized proposals, unwanted fields and credentials, mismatched hosts, non-HTTPS URLs, stale or replayed consent, rejection and revocation, competing sessions, and confirmation that no browser or tool starts on import. Test only with synthetic tasks and explicitly authorized local models and hosts.
