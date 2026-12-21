@@ -27,6 +27,16 @@ NOTE_FIXTURE = '''<!doctype html><html><head><meta charset="utf-8"><title>Practi
 <button id="save" style="font:24px;padding:16px">Save note</button>
 <script>let category='';document.querySelector('#category').onclick=()=>{category='Finance';document.querySelector('#status').textContent='Finance selected'};
 document.querySelector('#save').onclick=()=>{document.querySelector('#status').textContent='Saved '+category+' | '+document.querySelector('#title').value};</script></body></html>'''
+QUEUE_FIXTURE = '''<!doctype html><html><head><meta charset="utf-8"><title>Practice queue</title></head>
+<body style="font:22px system-ui;padding:40px"><h1>Practice queue</h1><p id="status">Queue closed</p>
+<p id="entries">Open the queue to inspect its entries.</p>
+<button id="open" style="font:22px;padding:12px">Open queue</button>
+<button id="a" style="font:22px;padding:12px" disabled>Select A17</button>
+<button id="b" style="font:22px;padding:12px" disabled>Select B29</button>
+<button id="confirm" style="font:22px;padding:12px" disabled>Confirm selection</button>
+<script>let selected='';document.querySelector('#open').onclick=()=>{document.querySelector('#entries').textContent='A17: completed. B29: needs review.';document.querySelector('#a').disabled=false;document.querySelector('#b').disabled=false;document.querySelector('#status').textContent='Queue open'};
+for(const [id,value] of [['a','A17'],['b','B29']])document.querySelector('#'+id).onclick=()=>{selected=value;document.querySelector('#confirm').disabled=false;document.querySelector('#status').textContent='Selected '+value};
+document.querySelector('#confirm').onclick=()=>{document.querySelector('#status').textContent='Confirmed '+selected};</script></body></html>'''
 TASKS = {
     'report': {'name': 'Prepare and confirm report', 'html': FIXTURE, 'task': TASK, 'goal': 'Confirmed', 'labels': ('Prepare report', 'Confirm report')},
     'invoice': {'name': 'Review and confirm invoice code', 'html': INVOICE_FIXTURE,
@@ -36,6 +46,9 @@ TASKS = {
              'task': 'Choose Finance, enter exactly Budget review as the note title, then save the note.',
              'goal': 'Saved Finance | Budget review', 'labels': ('Choose Finance', 'Note title', 'Save note'),
              'type_label': 'Note title', 'type_text': 'Budget review'},
+    'queue': {'name': 'Review the pending queue item', 'html': QUEUE_FIXTURE,
+              'task': 'Open the practice queue, select the item that needs review, and confirm the selection.',
+              'goal': 'Confirmed B29', 'labels': ('Open queue', 'Select A17', 'Select B29', 'Confirm selection')},
 }
 
 

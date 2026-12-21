@@ -59,3 +59,13 @@ class BrowserFixtureTests(unittest.TestCase):
         result = run_agent_task('fixture', proposer=repeat, task_id='note')
         self.assertFalse(result['passed'])
         self.assertNotEqual(result['final'], 'Saved Finance | Budget review')
+
+    def test_queue_scores_selected_item(self):
+        def choose(code):
+            def next_action(base, model, task, screenshot, history, controls, feedback):
+                labels = ['Open queue', f'Select {code}', 'Confirm selection']
+                if len(history) == len(labels): return {'action': 'finish'}
+                return {'action': 'click', 'target': next(c['id'] for c in controls if c['label'] == labels[len(history)])}
+            return next_action
+        self.assertTrue(run_agent_task('fixture', proposer=choose('B29'), task_id='queue')['passed'])
+        self.assertFalse(run_agent_task('fixture', proposer=choose('A17'), task_id='queue')['passed'])
