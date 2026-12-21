@@ -28,9 +28,10 @@ class ModelComparison:
     def __init__(self):
         self.lock = threading.Lock(); self.generation = 0; self.cancelled = False
         self.status, self.message, self.results = 'idle', 'Choose two installed models.', []
+        self.completed = 0
 
     def snapshot(self):
-        with self.lock: return {'status': self.status, 'message': self.message, 'results': list(self.results)}
+        with self.lock: return {'status': self.status, 'message': self.message, 'results': list(self.results), 'completed': self.completed, 'total': 2 * len(CASES)}
 
     def start(self, models, consent):
         if consent is not True: raise ValueError('Confirm the local comparison first.')
@@ -41,6 +42,7 @@ class ModelComparison:
         with self.lock:
             if self.status in ('running', 'cancelling'): raise ValueError('A comparison is already running.')
             self.generation += 1; generation = self.generation; self.cancelled = False
+            self.completed = 0
             self.status, self.message, self.results = 'running', 'Running synthetic prompts locally.', []
         threading.Thread(target=self._run, args=(generation, models), daemon=True).start()
 
@@ -52,12 +54,16 @@ class ModelComparison:
                 for name, prompt, expected in CASES:
                     with self.lock:
                         if self.cancelled or self.generation != generation: break
+                        self.message = f'Running {name} on {model} ({self.completed + 1} of {2 * len(CASES)}).'
                     start = time.perf_counter()
                     data = _request('/api/chat', {'model': model, 'stream': False, 'think': False, 'options': {'temperature': 0, 'num_predict': 32}, 'messages': [{'role': 'user', 'content': prompt}]})
                     elapsed = time.perf_counter() - start
                     answer = data.get('message', {}).get('content', '')
                     if not isinstance(answer, str): raise ValueError('Invalid model answer.')
                     cases.append({'name': name, 'answer': answer[:120], 'passed': answer.strip() == expected, 'seconds': round(elapsed, 3)})
+                    with self.lock:
+                        if self.cancelled or self.generation != generation: break
+                        self.completed += 1
                 with self.lock:
                     if self.cancelled or self.generation != generation: break
                 try:

@@ -916,6 +916,8 @@ async function pollComparison() {
   try {
     const state = await api('/api/comparison'); const busy = ['running', 'cancelling'].includes(state.status);
     $('comparisonStatus').textContent = state.message; $('comparisonStart').disabled = busy; $('comparisonStop').hidden = !busy; $('comparisonStop').disabled = state.status === 'cancelling';
+    $('comparisonProgress').hidden = !busy && state.status !== 'finished';
+    $('comparisonProgress').max = state.total || 6; $('comparisonProgress').value = state.completed || 0;
     $('comparisonResults').replaceChildren(...state.results.map(result => {
       const article = document.createElement('article'), heading = document.createElement('strong'), detail = document.createElement('p'), list = document.createElement('ul');
       heading.textContent = result.model;

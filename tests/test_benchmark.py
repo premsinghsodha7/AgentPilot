@@ -30,6 +30,22 @@ class ComparisonTests(unittest.TestCase):
         self.assertTrue(all(case['passed'] for model in result for case in model['cases']))
         self.assertEqual(result[0]['ollama_loaded_bytes'], 100)
         self.assertIsNone(result[0]['peak_ram_bytes'])
+        self.assertEqual(comparison.snapshot()['completed'], 6)
+        self.assertEqual(comparison.snapshot()['total'], 6)
+
+    def test_progress_updates_between_requests(self):
+        comparison = ModelComparison(); started, release = threading.Event(), threading.Event(); calls = []
+        def request(path, payload=None, timeout=180):
+            if path == '/api/ps': return {'models': []}
+            calls.append(path)
+            if len(calls) == 2: started.set(); release.wait(2)
+            return {'message': {'content': '5'}}
+        with patch('agentpilot.benchmark.require_downloaded_model'), patch('agentpilot.benchmark._request', side_effect=request):
+            comparison.start(['a', 'b'], True); self.assertTrue(started.wait(1))
+            state = comparison.snapshot()
+            self.assertEqual(state['completed'], 1)
+            self.assertIn('Exact text', state['message'])
+            release.set(); self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
 
     def test_cancel_waits_for_inflight_and_stops_next_request(self):
         comparison = ModelComparison(); started, release = threading.Event(), threading.Event(); calls = []
