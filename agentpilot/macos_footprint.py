@@ -91,4 +91,4 @@ class FootprintObserver:
         if not self.samples and not self.error:
             self.error = 'No process-tree samples were collected; observation is incomplete.'
         return {'samples': self.samples, 'observed_processes': len(self.records),
-                'largest_single_process_peak_bytes': max(self.records.values(), default=None), 'error': self.error}
+                'largest_single_process_peak_bytes': None if self.error else max(self.records.values(), default=None), 'error': self.error}

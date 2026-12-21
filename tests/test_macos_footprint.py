@@ -39,6 +39,17 @@ class FootprintTests(unittest.TestCase):
         self.assertIn('incomplete', result['error'])
         self.assertIsNone(result['largest_single_process_peak_bytes'])
 
+    def test_incomplete_run_discards_previously_observed_peak(self):
+        observer = FootprintObserver(10)
+        observer.records[(10, 1)] = 100
+        observer.samples = 1
+        observer.error = 'Root process exited; observation is incomplete.'
+        observer.thread = SimpleNamespace(join=lambda timeout: None, is_alive=lambda: False)
+        result = observer.stop()
+        self.assertEqual(result['observed_processes'], 1)
+        self.assertIn('incomplete', result['error'])
+        self.assertIsNone(result['largest_single_process_peak_bytes'])
+
     def test_stopping_before_first_sample_is_incomplete(self):
         with patch('agentpilot.macos_footprint.process_footprint', return_value={'start': 1, 'peak_bytes': 100}):
             observer = FootprintObserver(10)
