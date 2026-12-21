@@ -68,3 +68,22 @@ class ComparisonTests(unittest.TestCase):
             comparison.start(['a', 'b'], True)
             self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
         self.assertTrue(all(not case['passed'] for model in comparison.snapshot()['results'] for case in model['cases']))
+
+    def test_agent_mode_compares_fixture_outcomes(self):
+        comparison = ModelComparison()
+        def task(model, cancelled):
+            return {'name': 'Practice', 'passed': model == 'a', 'steps': 2, 'seconds': 1, 'error': None}
+        with patch('agentpilot.benchmark.require_downloaded_model'), patch('agentpilot.benchmark.run_agent_task', side_effect=task), patch('agentpilot.benchmark._request', return_value={'models': []}):
+            comparison.start(['a', 'b'], True, 'agent')
+            self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
+        state = comparison.snapshot()
+        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 2, 2))
+        self.assertEqual([row['cases'][0]['passed'] for row in state['results']], [True, False])
+        with self.assertRaises(ValueError): comparison.start(['a', 'b'], True, 'invalid')
+
+    def test_agent_runtime_errors_are_unavailable_not_failures(self):
+        comparison = ModelComparison()
+        with patch('agentpilot.benchmark.require_downloaded_model'), patch('agentpilot.benchmark.run_agent_task', side_effect=RuntimeError()), patch('agentpilot.benchmark._request', return_value={'models': []}):
+            comparison.start(['a', 'b'], True, 'agent')
+            self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
+        self.assertTrue(all(row['cases'][0]['passed'] is None for row in comparison.snapshot()['results']))

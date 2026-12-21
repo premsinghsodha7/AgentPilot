@@ -99,7 +99,7 @@ class HttpSecurityTests(unittest.TestCase):
             self.assertEqual(self.request('POST', '/api/comparison/start', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
             start.assert_not_called()
             self.assertEqual(self.request('POST', '/api/comparison/start', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
-            start.assert_called_once_with(['a', 'b'], True)
+        start.assert_called_once_with(['a', 'b'], True, 'text')
 
     def test_mcp_requires_local_token_and_matching_origin(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'

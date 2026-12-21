@@ -699,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.voice.stop()
             elif path == '/api/comparison/start':
                 if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
-                self.server.comparison.start(body.get('models'), body.get('consent'))
+                self.server.comparison.start(body.get('models'), body.get('consent'), body.get('mode', 'text'))
             elif path == '/api/comparison/cancel':
                 if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
                 self.server.comparison.cancel()
