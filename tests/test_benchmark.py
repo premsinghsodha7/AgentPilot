@@ -77,7 +77,7 @@ class ComparisonTests(unittest.TestCase):
             comparison.start(['a', 'b'], True, 'agent')
             self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
         state = comparison.snapshot()
-        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 4, 4))
+        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 6, 6))
         self.assertEqual([row['cases'][0]['passed'] for row in state['results']], [True, False])
         with self.assertRaises(ValueError): comparison.start(['a', 'b'], True, 'invalid')
 

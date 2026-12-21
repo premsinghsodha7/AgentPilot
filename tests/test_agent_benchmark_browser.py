@@ -15,7 +15,7 @@ except Exception:
 @unittest.skipUnless(CHROMIUM_AVAILABLE, 'Installed Playwright Chromium is required')
 class BrowserFixtureTests(unittest.TestCase):
     def proposer(self, choice):
-        def propose(base, model, task, screenshot, history, controls):
+        def propose(base, model, task, screenshot, history, controls, feedback):
             labels = ['Review invoice', f'Choose {choice}', 'Confirm invoice']
             if len(history) >= len(labels): return {'action': 'finish'}
             return {'action': 'click', 'target': next(c['id'] for c in controls if c['label'] == labels[len(history)])}
@@ -32,3 +32,30 @@ class BrowserFixtureTests(unittest.TestCase):
         result = run_agent_task('fixture', proposer=lambda *args, **kwargs: {'action': 'navigate', 'url': 'https://example.com'})
         self.assertFalse(result['passed']); self.assertEqual(result['steps'], 0)
         self.assertIn('allowlist', result['error'])
+
+    def test_note_allows_only_fixed_synthetic_text(self):
+        def proposer(text):
+            def next_action(base, model, task, screenshot, history, controls, feedback):
+                labels = ['Choose Finance', 'Note title', 'Save note']
+                if len(history) == 2: self.assertIn('previous typing action was executed', feedback)
+                label = labels[len(history)]
+                action = {'action': 'type' if label == 'Note title' else 'click', 'target': next(c['id'] for c in controls if c['label'] == label)}
+                if action['action'] == 'type': action['text'] = text
+                return action
+            return next_action
+        good = run_agent_task('fixture', proposer=proposer('Budget review'), task_id='note')
+        bad = run_agent_task('fixture', proposer=proposer('other text'), task_id='note')
+        self.assertTrue(good['passed']); self.assertEqual(good['final'], 'Saved Finance | Budget review')
+        self.assertFalse(bad['passed']); self.assertIn('allowlist', bad['error'])
+
+    def test_repeated_typing_does_not_silently_replace_prior_text(self):
+        def repeat(base, model, task, screenshot, history, controls, feedback):
+            labels = ['Choose Finance', 'Note title', 'Note title', 'Save note']
+            if len(history) == len(labels): return {'action': 'finish'}
+            label = labels[len(history)]
+            action = {'action': 'type' if label == 'Note title' else 'click', 'target': next(c['id'] for c in controls if c['label'] == label)}
+            if action['action'] == 'type': action['text'] = 'Budget review'
+            return action
+        result = run_agent_task('fixture', proposer=repeat, task_id='note')
+        self.assertFalse(result['passed'])
+        self.assertNotEqual(result['final'], 'Saved Finance | Budget review')
