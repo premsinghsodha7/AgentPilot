@@ -85,5 +85,10 @@ class FootprintObserver:
     def start(self): self.thread.start()
     def stop(self):
         self.stop_event.set(); self.thread.join(timeout=4)
+        if self.thread.is_alive():
+            return {'samples': self.samples, 'observed_processes': len(self.records),
+                    'largest_single_process_peak_bytes': None, 'error': 'Observer did not stop; observation is incomplete.'}
+        if not self.samples and not self.error:
+            self.error = 'No process-tree samples were collected; observation is incomplete.'
         return {'samples': self.samples, 'observed_processes': len(self.records),
                 'largest_single_process_peak_bytes': max(self.records.values(), default=None), 'error': self.error}

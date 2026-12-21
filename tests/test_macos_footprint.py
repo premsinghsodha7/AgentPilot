@@ -38,3 +38,20 @@ class FootprintTests(unittest.TestCase):
             observer.thread.join(timeout=2); result = observer.stop()
         self.assertIn('incomplete', result['error'])
         self.assertIsNone(result['largest_single_process_peak_bytes'])
+
+    def test_stopping_before_first_sample_is_incomplete(self):
+        with patch('agentpilot.macos_footprint.process_footprint', return_value={'start': 1, 'peak_bytes': 100}):
+            observer = FootprintObserver(10)
+            observer.stop_event.set()
+            observer.start()
+            result = observer.stop()
+        self.assertEqual(result['samples'], 0)
+        self.assertIn('incomplete', result['error'])
+
+    def test_unresponsive_observer_does_not_report_a_peak(self):
+        observer = FootprintObserver(10)
+        observer.records[(10, 1)] = 100
+        observer.thread = SimpleNamespace(join=lambda timeout: None, is_alive=lambda: True)
+        result = observer.stop()
+        self.assertIn('incomplete', result['error'])
+        self.assertIsNone(result['largest_single_process_peak_bytes'])
