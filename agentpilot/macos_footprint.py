@@ -66,6 +66,9 @@ class FootprintObserver:
                 for line in output.splitlines():
                     parts = line.split()
                     if len(parts) == 2 and all(part.isascii() and part.isdigit() for part in parts): rows.append(tuple(map(int, parts)))
+                if not any(pid == self.root_pid for pid, _ in rows):
+                    self.error = 'Root process missing from process-tree listing; observation is incomplete.'
+                    break
                 pids = {self.root_pid}
                 while True:
                     expanded = pids | {pid for pid, parent in rows if parent in pids}
@@ -73,12 +76,16 @@ class FootprintObserver:
                     pids = expanded
                 for pid in pids:
                     item = process_footprint(pid)
+                    if item is None:
+                        self.error = 'A discovered process footprint was unavailable; observation is incomplete.'
+                        break
                     if pid == self.root_pid and item and item['start'] != self.root_start:
                         self.error = 'Root process identity changed.'; self.stop_event.set(); break
                     if item:
                         key = (pid, item['start'])
                         self.records[key] = max(self.records.get(key, 0), item['peak_bytes'])
                 self.samples += 1
+                if self.error: break
             except (OSError, subprocess.SubprocessError): self.error = 'Process-tree listing unavailable.'; break
             self.stop_event.wait(self.interval)
 

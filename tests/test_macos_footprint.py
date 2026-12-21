@@ -66,3 +66,18 @@ class FootprintTests(unittest.TestCase):
         result = observer.stop()
         self.assertIn('incomplete', result['error'])
         self.assertIsNone(result['largest_single_process_peak_bytes'])
+
+    def test_missing_child_invalidates_the_run(self):
+        def footprint(pid): return {'start': 1, 'peak_bytes': 100} if pid == 10 else None
+        with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n11 10\n')):
+            observer = FootprintObserver(10, interval=.01); observer.start()
+            observer.thread.join(timeout=2); result = observer.stop()
+        self.assertIn('incomplete', result['error'])
+        self.assertIsNone(result['largest_single_process_peak_bytes'])
+
+    def test_missing_root_in_tree_invalidates_the_run(self):
+        with patch('agentpilot.macos_footprint.process_footprint', return_value={'start': 1, 'peak_bytes': 100}), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='11 1\n')):
+            observer = FootprintObserver(10, interval=.01); observer.start()
+            observer.thread.join(timeout=2); result = observer.stop()
+        self.assertIn('incomplete', result['error'])
+        self.assertIsNone(result['largest_single_process_peak_bytes'])
