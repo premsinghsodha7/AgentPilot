@@ -69,3 +69,16 @@ class BrowserFixtureTests(unittest.TestCase):
             return next_action
         self.assertTrue(run_agent_task('fixture', proposer=choose('B29'), task_id='queue')['passed'])
         self.assertFalse(run_agent_task('fixture', proposer=choose('A17'), task_id='queue')['passed'])
+
+    def test_transaction_review_requires_correct_item_and_decision(self):
+        def choose(item, decision):
+            def next_action(base, model, task, screenshot, history, controls, feedback):
+                labels = ['Open review', f'Select {item}', 'Inspect selection', decision, 'Confirm decision']
+                if len(history) == len(labels): return {'action': 'finish'}
+                return {'action': 'click', 'target': next(c['id'] for c in controls if c['label'] == labels[len(history)])}
+            return next_action
+        good = run_agent_task('fixture', proposer=choose('B29', 'Place on hold'), task_id='review')
+        wrong_item = run_agent_task('fixture', proposer=choose('A17', 'Place on hold'), task_id='review')
+        wrong_decision = run_agent_task('fixture', proposer=choose('B29', 'Release item'), task_id='review')
+        self.assertTrue(good['passed']); self.assertEqual(good['steps'], 5)
+        self.assertFalse(wrong_item['passed']); self.assertFalse(wrong_decision['passed'])

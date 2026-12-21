@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from agentpilot.benchmark import ModelComparison
+from agentpilot.agent_benchmark import TASKS
 
 
 class ComparisonTests(unittest.TestCase):
@@ -77,7 +78,7 @@ class ComparisonTests(unittest.TestCase):
             comparison.start(['a', 'b'], True, 'agent')
             self.wait_for(lambda: comparison.snapshot()['status'] == 'finished')
         state = comparison.snapshot()
-        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 8, 8))
+        self.assertEqual((state['mode'], state['completed'], state['total']), ('agent', 2 * len(TASKS), 2 * len(TASKS)))
         self.assertEqual([row['cases'][0]['passed'] for row in state['results']], [True, False])
         with self.assertRaises(ValueError): comparison.start(['a', 'b'], True, 'invalid')
 

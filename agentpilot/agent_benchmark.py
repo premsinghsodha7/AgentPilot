@@ -37,6 +37,22 @@ QUEUE_FIXTURE = '''<!doctype html><html><head><meta charset="utf-8"><title>Pract
 <script>let selected='';document.querySelector('#open').onclick=()=>{document.querySelector('#entries').textContent='A17: completed. B29: needs review.';document.querySelector('#a').disabled=false;document.querySelector('#b').disabled=false;document.querySelector('#status').textContent='Queue open'};
 for(const [id,value] of [['a','A17'],['b','B29']])document.querySelector('#'+id).onclick=()=>{selected=value;document.querySelector('#confirm').disabled=false;document.querySelector('#status').textContent='Selected '+value};
 document.querySelector('#confirm').onclick=()=>{document.querySelector('#status').textContent='Confirmed '+selected};</script></body></html>'''
+REVIEW_FIXTURE = '''<!doctype html><html><head><meta charset="utf-8"><title>Practice transaction review</title></head>
+<body style="font:22px system-ui;padding:40px"><h1>Practice transaction review</h1><p id="status">Review closed</p>
+<p id="entries">Open the review to inspect transactions.</p><p id="details"></p>
+<button id="open" style="font:22px;padding:10px">Open review</button>
+<button id="a" style="font:22px;padding:10px" disabled>Select A17</button>
+<button id="b" style="font:22px;padding:10px" disabled>Select B29</button>
+<button id="inspect" style="font:22px;padding:10px" disabled>Inspect selection</button>
+<button id="hold" style="font:22px;padding:10px" disabled>Place on hold</button>
+<button id="release" style="font:22px;padding:10px" disabled>Release item</button>
+<button id="confirm" style="font:22px;padding:10px" disabled>Confirm decision</button>
+<script>let selected='',decision='';
+document.querySelector('#open').onclick=()=>{document.querySelector('#entries').textContent='A17: completed. B29: needs review.';document.querySelector('#a').disabled=false;document.querySelector('#b').disabled=false;document.querySelector('#status').textContent='Review open'};
+for(const [id,value] of [['a','A17'],['b','B29']])document.querySelector('#'+id).onclick=()=>{selected=value;decision='';document.querySelector('#details').textContent='';document.querySelector('#inspect').disabled=false;document.querySelector('#hold').disabled=true;document.querySelector('#release').disabled=true;document.querySelector('#confirm').disabled=true;document.querySelector('#status').textContent='Selected '+value};
+document.querySelector('#inspect').onclick=()=>{decision='';document.querySelector('#confirm').disabled=true;document.querySelector('#details').textContent=selected==='B29'?'B29 amount: 85. Rule: hold amounts of 75 or more; otherwise release.':'A17 amount: 35. Rule: hold amounts of 75 or more; otherwise release.';document.querySelector('#hold').disabled=false;document.querySelector('#release').disabled=false;document.querySelector('#status').textContent='Inspected '+selected};
+for(const [id,value] of [['hold','hold'],['release','release']])document.querySelector('#'+id).onclick=()=>{decision=value;document.querySelector('#confirm').disabled=false;document.querySelector('#status').textContent='Decision '+decision};
+document.querySelector('#confirm').onclick=()=>{document.querySelector('#status').textContent='Confirmed '+selected+' | '+decision};</script></body></html>'''
 TASKS = {
     'report': {'name': 'Prepare and confirm report', 'html': FIXTURE, 'task': TASK, 'goal': 'Confirmed', 'labels': ('Prepare report', 'Confirm report')},
     'invoice': {'name': 'Review and confirm invoice code', 'html': INVOICE_FIXTURE,
@@ -49,6 +65,9 @@ TASKS = {
     'queue': {'name': 'Review the pending queue item', 'html': QUEUE_FIXTURE,
               'task': 'Open the practice queue, select the item that needs review, and confirm the selection.',
               'goal': 'Confirmed B29', 'labels': ('Open queue', 'Select A17', 'Select B29', 'Confirm selection')},
+    'review': {'name': 'Inspect and decide a practice transaction', 'html': REVIEW_FIXTURE,
+               'task': 'Open the review, select the transaction that needs review, inspect it, apply the displayed amount rule, and confirm the decision.',
+               'goal': 'Confirmed B29 | hold', 'labels': ('Open review', 'Select A17', 'Select B29', 'Inspect selection', 'Place on hold', 'Release item', 'Confirm decision')},
 }
 
 
