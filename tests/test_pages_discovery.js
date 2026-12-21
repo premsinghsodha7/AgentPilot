@@ -1,6 +1,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const html = fs.readFileSync('docs/workspace.html', 'utf8');
+const frame = html.match(/<iframe\b[^>]*\bid="companion"[^>]*>/);
+assert(frame, 'companion frame exists');
+for (const permission of ['local-network-access', 'loopback-network', 'local-network']) {
+  assert.match(frame[0], new RegExp(`\\b${permission}\\b`), `delegate ${permission} to the frame`);
+}
 const els = new Map(), messages = {};
 function element(id) {
   if (!els.has(id)) els.set(id, {id, value:'', hidden:false, disabled:false, listeners:{}, classList:{toggle(){},add(){},remove(){}}, setAttribute(){}, removeAttribute(){}, addEventListener(type,fn){this.listeners[type]=fn;}, contentWindow:{}});

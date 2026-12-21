@@ -18,4 +18,6 @@ The visible-frame candidate was subsequently deployed. In a Chrome test against 
 
 After the user reported allowing Apps on device, a further Chrome test still showed the public-to-local connection block and no prompt; the direct local companion again paired and returned a Qwen reply. Chrome's internal permission page was unavailable to automation, so the effective setting could not be independently verified. Do not assume which site or browser policy caused the block, and do not weaken browser protections to make the embedded test pass.
 
+A further undeployed candidate adds the legacy `local-network-access` iframe permission token alongside the granular `loopback-network` and `local-network` tokens, following the compatibility approach described in [MDN's local network access guidance](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Local_network_access). This delegates a browser-controlled permission to the companion frame; it does not grant the browser permission or bypass pairing. A local test checks the markup, but no HTTPS test has established that this resolves the block.
+
 Per-model peak RAM remains experimental and must not be represented as reliable. Run the release checks described in [releasing.md](releasing.md), and verify the deployed page and exact installer pin before retiring earlier distribution paths.
