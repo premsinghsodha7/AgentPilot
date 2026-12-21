@@ -81,3 +81,14 @@ class FootprintTests(unittest.TestCase):
             observer.thread.join(timeout=2); result = observer.stop()
         self.assertIn('incomplete', result['error'])
         self.assertIsNone(result['largest_single_process_peak_bytes'])
+
+    def test_reused_child_pid_invalidates_the_run(self):
+        def footprint(pid):
+            if pid == 10: return {'start': 1, 'peak_bytes': 100}
+            return {'start': 3, 'peak_bytes': 200}
+        with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n11 10\n')):
+            observer = FootprintObserver(10, interval=.01)
+            observer.pid_starts[11] = 2
+            observer.start(); observer.thread.join(timeout=2); result = observer.stop()
+        self.assertIn('reused', result['error'])
+        self.assertIsNone(result['largest_single_process_peak_bytes'])

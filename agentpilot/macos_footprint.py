@@ -48,7 +48,7 @@ class FootprintObserver:
     def __init__(self, root_pid, interval=0.1):
         if type(root_pid) is not int or root_pid <= 0: raise ValueError('A positive root PID is required.')
         self.root_pid = root_pid; self.interval = interval; self.stop_event = threading.Event()
-        self.records = {}; self.samples = 0; self.root_start = None; self.error = None
+        self.records = {}; self.pid_starts = {}; self.samples = 0; self.root_start = None; self.error = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):
@@ -81,6 +81,10 @@ class FootprintObserver:
                         break
                     if pid == self.root_pid and item and item['start'] != self.root_start:
                         self.error = 'Root process identity changed.'; self.stop_event.set(); break
+                    previous_start = self.pid_starts.get(pid)
+                    if previous_start is not None and previous_start != item['start']:
+                        self.error = 'A process ID was reused; observation is incomplete.'; break
+                    self.pid_starts[pid] = item['start']
                     if item:
                         key = (pid, item['start'])
                         self.records[key] = max(self.records.get(key, 0), item['peak_bytes'])
