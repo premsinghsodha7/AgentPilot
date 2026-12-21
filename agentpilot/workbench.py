@@ -31,6 +31,7 @@ from .vision import SnapshotSession
 from .checkout import Checkout
 from .speech import SpeechSession, SystemVoice
 from .benchmark import ModelComparison
+from .isolated_memory_probe import MemoryProbe
 from .local_mcp import LocalMCP
 
 WEB = Path(__file__).parent / "web"
@@ -489,6 +490,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.speech = SpeechSession(os.environ.get('AGENTPILOT_SPEECH_PYTHON'), os.environ.get('AGENTPILOT_SPEECH_MODEL'))
         self.voice = SystemVoice()
         self.comparison = ModelComparison()
+        self.memory_probe = MemoryProbe()
         self.local_mcp = LocalMCP(f'http://127.0.0.1:{self.server_port}')
         self.mode_lock = threading.Lock()
         self.auth_lock = threading.Lock()
@@ -501,6 +503,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.speech.cancel()
         self.voice.stop()
         self.comparison.cancel()
+        self.memory_probe.clear()
         self.local_mcp.disconnect()
         self.snapshots.clear()
         self.conversations.stop_all()
@@ -588,6 +591,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.server.voice.snapshot()); return
         if path == "/api/comparison" and self.local_host() and self.authorized():
             self.send(200, self.server.comparison.snapshot()); return
+        if path == "/api/memory-probe" and self.local_host() and self.authorized():
+            self.send(200, self.server.memory_probe.snapshot()); return
         if path == "/api/mcp" and self.local_host() and self.authorized():
             self.send(200, self.server.local_mcp.snapshot()); return
         if path == "/api/catalog" and self.authorized():
@@ -703,6 +708,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/comparison/cancel':
                 if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
                 self.server.comparison.cancel()
+            elif path == '/api/memory-probe/start':
+                if not self.local_host(): raise ValueError('Memory probes are available only on this computer.')
+                self.server.memory_probe.start(body.get('model'), body.get('consent'))
+            elif path == '/api/memory-probe/clear':
+                if not self.local_host(): raise ValueError('Memory probes are available only on this computer.')
+                self.server.memory_probe.clear()
             elif path == '/api/mcp/connect':
                 if not self.local_host(): raise ValueError('MCP connections are available only on this computer.')
                 self.server.local_mcp.connect(body.get('endpoint'), body.get('consent'))
@@ -785,6 +796,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.speech.cancel()
                 self.server.voice.stop()
                 self.server.comparison.cancel()
+                self.server.memory_probe.clear()
                 self.server.local_mcp.disconnect()
                 if self.server.mobile_origin: self.server.mobile_token = secrets.token_urlsafe(32)
                 self.server.token = secrets.token_urlsafe(32)

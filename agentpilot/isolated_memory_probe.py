@@ -1,6 +1,7 @@
 """Opt-in experimental sampled memory probe; not a model RAM requirement."""
 import json
 import sys
+import threading
 import time
 import urllib.request
 
@@ -54,3 +55,60 @@ def run_probe(model, consent):
     return {'model': model, 'reply': content[:120], 'matched_expected': content.strip() == 'READY', 'elapsed_seconds': round(elapsed, 3),
             'peak_ram_bytes': None, 'observation': observed,
             'method': 'experimental sequential process-tree footprint samples; not a guaranteed per-model or GPU peak'}
+
+
+class MemoryProbe:
+    """One explicitly approved probe at a time; clearing discards its result."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.generation = 0
+        self.active = False
+        self.status = 'idle'
+        self.message = 'Choose an installed model and review the limitations.'
+        self.result = None
+
+    def snapshot(self):
+        with self.lock:
+            return {'status': self.status, 'message': self.message, 'result': self.result}
+
+    def start(self, model, consent):
+        if consent is not True: raise ValueError('Confirm the isolated memory probe first.')
+        if sys.platform != 'darwin': raise ValueError('The isolated memory probe currently requires macOS.')
+        if not isinstance(model, str) or not 1 <= len(model) <= 100: raise ValueError('Choose an installed model name of up to 100 characters.')
+        IsolatedOllama(model)  # Validate the name without accessing the filesystem or starting a process.
+        with self.lock:
+            if self.active: raise ValueError('An isolated memory probe is already running.')
+            self.generation += 1; generation = self.generation; self.active = True
+            self.status = 'running'; self.result = None
+            self.message = 'Running a synthetic prompt in a separate local Ollama process.'
+        try:
+            threading.Thread(target=self._run, args=(generation, model), daemon=True).start()
+        except Exception:
+            with self.lock:
+                self.active = False; self.status = 'error'; self.message = 'Could not start the local memory probe.'
+            raise
+
+    def _run(self, generation, model):
+        try:
+            result = run_probe(model, True)
+        except Exception:
+            result = None
+        with self.lock:
+            self.active = False
+            if self.generation != generation:
+                self.status = 'idle'; self.message = 'Discarded. Choose a model to run another probe.'; return
+            self.result = result
+            if result is None:
+                self.status = 'error'; self.message = 'Probe failed. Check that the model is installed and local Ollama can start; no download was requested.'
+            elif result['observation']['error']:
+                self.status = 'incomplete'; self.message = 'Probe completed, but the measurement was incomplete.'
+            else:
+                self.status = 'finished'; self.message = 'Synthetic probe complete. Review the sampling limits below.'
+
+    def clear(self):
+        with self.lock:
+            self.generation += 1; self.result = None
+            if self.active:
+                self.status = 'discarding'; self.message = 'Result discarded. The current local inference may continue until it finishes.'
+            else:
+                self.status = 'idle'; self.message = 'Cleared. Choose a model to run another probe.'

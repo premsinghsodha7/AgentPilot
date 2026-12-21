@@ -79,6 +79,8 @@ The model and Ollama runtime are separate third-party software. Model weights ar
 
 The conversation-first workbench lists downloaded Ollama models with their on-disk sizes and reports total physical memory and free space on the home volume where available. Ollama may store models on a different volume. Model file size is not a minimum RAM or GPU-memory requirement: quantization, context, concurrency and offloading affect runtime memory. The workbench links to Ollama's current model library and offers an explicit live search of public Hugging Face repositories. Search terms are sent to Hugging Face; repository storage is not the size of a particular download or a RAM requirement. Review each model's license and compatibility; the workbench can request a user-selected Ollama model download through the local Ollama service.
 
+On macOS, **Models & system → Estimate an isolated model's footprint** runs a fixed synthetic prompt after explicit consent, using an installed Ollama library model in a separate temporary process. It reports a sampled process-tree footprint and the number of samples during inference. Runtime overhead, shared memory, missed spikes and GPU allocations make this an estimate, not a guaranteed per-model peak or hardware requirement. Results remain in memory until discarded or disconnected. Discarding does not interrupt an inference already in progress; it finishes before the temporary process is cleaned up. The probe is local-only and does not download models.
+
 A starting page's hostname is filled in automatically, and additional exact hosts can be added before starting. Browser navigation remains restricted to that reviewed list; optional desktop control is separately enabled and supervised.
 
 

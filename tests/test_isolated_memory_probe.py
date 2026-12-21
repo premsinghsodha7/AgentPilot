@@ -1,8 +1,10 @@
 import json
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from agentpilot.isolated_memory_probe import run_probe
+from agentpilot.isolated_memory_probe import MemoryProbe, run_probe
 
 
 class MemoryProbeTests(unittest.TestCase):
@@ -54,6 +56,28 @@ class MemoryProbeTests(unittest.TestCase):
         self.assertIsNone(result['observation']['sampled_tree_footprint_bytes'])
         self.assertIsNone(result['observation']['largest_single_process_peak_bytes'])
         self.assertIn('during inference', result['observation']['error'])
+
+    @patch('agentpilot.isolated_memory_probe.sys.platform', 'darwin')
+    def test_clear_discards_inflight_result_and_prevents_overlap(self):
+        entered, release = threading.Event(), threading.Event()
+        def slow_probe(model, consent):
+            entered.set(); release.wait(timeout=2)
+            return {'observation': {'error': None}, 'model': model}
+        probe = MemoryProbe()
+        with patch('agentpilot.isolated_memory_probe.run_probe', side_effect=slow_probe):
+            try:
+                probe.start('qwen2.5:0.5b', True)
+                self.assertTrue(entered.wait(timeout=1))
+                probe.clear()
+                self.assertEqual(probe.snapshot()['status'], 'discarding')
+                with self.assertRaises(ValueError): probe.start('qwen2.5:0.5b', True)
+                release.set()
+                deadline = time.monotonic() + 2
+                while probe.snapshot()['status'] == 'discarding' and time.monotonic() < deadline: time.sleep(.01)
+                self.assertEqual(probe.snapshot()['status'], 'idle')
+                self.assertIsNone(probe.snapshot()['result'])
+            finally:
+                release.set()
 
 
 if __name__ == '__main__': unittest.main()

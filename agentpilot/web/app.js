@@ -878,11 +878,11 @@ async function models() {
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
-    for (const id of ['comparisonA', 'comparisonB']) {
+    for (const id of ['comparisonA', 'comparisonB', 'memoryProbeModel']) {
       const select = $(id), previousValue = select.value;
       const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a model';
-      select.replaceChildren(placeholder, ...data.models.map(model => { const option = document.createElement('option'); option.value = model.name; option.textContent = model.name; return option; }));
-      if (data.models.some(model => model.name === previousValue)) select.value = previousValue;
+      select.replaceChildren(placeholder, ...data.models.map(model => { const option = document.createElement('option'); option.value = model.name; option.disabled = id === 'memoryProbeModel' && !/^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/.test(model.name); option.textContent = model.name + (option.disabled ? ' · unsupported by isolated probe' : ''); return option; }));
+      if ([...select.options].some(option => option.value === previousValue && !option.disabled)) select.value = previousValue;
     }
     $('modelList').replaceChildren(...data.models.map(model => {
       const chip = document.createElement('div'); chip.className = 'model-chip';
@@ -910,6 +910,43 @@ $('getStartedDownload').addEventListener('click', async () => {
 });
 $('getStartedStop').addEventListener('click', async () => {
   try { await api('/api/download/cancel', {}); } catch (err) { $('getStartedStatus').textContent = err.message; }
+});
+let memoryProbeTimer = null, memoryProbeEpoch = 0;
+function invalidateMemoryProbeView() {
+  memoryProbeEpoch++; clearTimeout(memoryProbeTimer); memoryProbeTimer = null;
+  $('memoryProbeResult').hidden = true; $('memoryProbeResult').textContent = '';
+  $('memoryProbeConsent').checked = false;
+}
+async function pollMemoryProbe() {
+  const epoch = memoryProbeEpoch;
+  try {
+    const state = await api('/api/memory-probe');
+    if (epoch !== memoryProbeEpoch) return;
+    const busy = ['running', 'discarding'].includes(state.status);
+    $('memoryProbeStatus').textContent = state.message;
+    $('memoryProbeStart').disabled = busy;
+    const output = $('memoryProbeResult'); output.hidden = !state.result;
+    if (state.result) {
+      const result = state.result, observation = result.observation || {};
+      const bytes = observation.inference_sampled_tree_footprint_bytes;
+      const sampled = typeof bytes === 'number' ? `${(bytes / 1024 ** 2).toFixed(1)} MiB` : 'unavailable';
+      const count = Number.isInteger(observation.inference_samples) ? observation.inference_samples : 0;
+      output.textContent = `Model: ${result.model}\nSynthetic response: ${result.matched_expected ? 'exact match' : 'different response'} (${result.elapsed_seconds} s)\nHighest sampled process-tree footprint during inference: ${sampled}\nComplete samples during inference: ${count}${count > 0 && count < 3 ? ' · limited sampling' : ''}\n${observation.error || 'Includes runtime overhead; this is not a guaranteed per-model, total RAM, or GPU peak.'}`;
+    } else output.textContent = '';
+    clearTimeout(memoryProbeTimer); if (busy) memoryProbeTimer = setTimeout(pollMemoryProbe, 1000);
+  } catch (err) { if (epoch === memoryProbeEpoch) $('memoryProbeStatus').textContent = err.message; }
+}
+$('memoryProbePanel').addEventListener('toggle', () => { if ($('memoryProbePanel').open) pollMemoryProbe(); });
+$('memoryProbeStart').addEventListener('click', async () => {
+  if (!$('memoryProbeConsent').checked) { $('memoryProbeStatus').textContent = 'Confirm the isolated memory probe first.'; return; }
+  $('memoryProbeStart').disabled = true;
+  try { await api('/api/memory-probe/start', {model: $('memoryProbeModel').value, consent: true}); invalidateMemoryProbeView(); await pollMemoryProbe(); }
+  catch (err) { $('memoryProbeStart').disabled = false; $('memoryProbeStatus').textContent = err.message; }
+});
+$('memoryProbeClear').addEventListener('click', async () => {
+  invalidateMemoryProbeView();
+  try { await api('/api/memory-probe/clear', {}); await pollMemoryProbe(); }
+  catch (err) { $('memoryProbeStatus').textContent = err.message; }
 });
 let comparisonTimer = null, latestComparisonState = null;
 async function pollComparison() {
@@ -1579,6 +1616,7 @@ $('revokeMobileCode').addEventListener('click', async () => {
 function showPairing(message = '') {
   discardLocalSpeech();
   discardSnapshotView();
+  invalidateMemoryProbeView();
   pollGeneration++;
   $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false; document.body.classList.remove('connected');
   $('pairStatus').textContent = message;

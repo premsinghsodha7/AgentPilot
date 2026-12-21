@@ -9,6 +9,21 @@ from agentpilot.workbench import Handler, WorkbenchServer, validate_mobile_origi
 
 
 class HttpSecurityTests(unittest.TestCase):
+    def test_memory_probe_requires_local_token_origin_and_explicit_consent(self):
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        token = self.server.token
+        body = json.dumps({'model': 'qwen2.5:0.5b', 'consent': True})
+        self.assertEqual(self.request('GET', '/api/memory-probe'), 404)
+        self.assertEqual(self.request('GET', '/api/memory-probe', {'X-AgentPilot-Token': token}), 200)
+        with patch.object(self.server.memory_probe, 'start') as start:
+            self.assertEqual(self.request('POST', '/api/memory-probe/start', {'Origin': origin}, body), 403)
+            self.assertEqual(self.request('POST', '/api/memory-probe/start', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, body), 403)
+            start.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/memory-probe/start', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
+            start.assert_called_once_with('qwen2.5:0.5b', True)
+        with patch('agentpilot.isolated_memory_probe.IsolatedOllama') as isolated:
+            with self.assertRaises(ValueError): self.server.memory_probe.start('qwen2.5:0.5b', False)
+            isolated.assert_not_called()
     def test_pixel_difference_script_is_served(self):
         self.assertEqual(self.request('GET', '/pixel-diff.js'), 200)
         self.assertEqual(self.request('GET', '/ocr-diff.js'), 200)
@@ -265,6 +280,8 @@ class HttpSecurityTests(unittest.TestCase):
         try:
             remote = {'Host': 'computer.test-tail.ts.net', 'Origin': 'https://computer.test-tail.ts.net', 'X-AgentPilot-Token': server.mobile_token, 'Tailscale-User-Login': 'test@example.com'}
             self.assertEqual(request('GET', '/api/state', remote)[0], 200)
+            self.assertEqual(request('GET', '/api/memory-probe', remote)[0], 404)
+            self.assertEqual(request('POST', '/api/memory-probe/start', remote, json.dumps({'model': 'qwen2.5:0.5b', 'consent': True}))[0], 400)
             self.assertEqual(request('GET', '/api/snapshots', remote)[0], 404)
             self.assertEqual(request('POST', '/api/snapshots/capture', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
             self.assertEqual(request('POST', '/api/snapshots/ocr', remote, json.dumps({'slot': 'before', 'consent': True}))[0], 400)
