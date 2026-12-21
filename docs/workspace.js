@@ -90,4 +90,4 @@ window.addEventListener('message', event => {
   $('connectionStatus').textContent = 'Companion found. Enter its private code inside the local frame.';
 });
 $('showSetup').addEventListener('click', () => { stopLooking(); $('welcome').hidden = false; $('workspaceShell').hidden = true; document.body.classList.remove('workspace-open'); $('connectionStatus').textContent = 'Connection help is open. Select Find companion to reconnect.'; });
-findCompanion();
+$('connectionStatus').textContent = 'Start the companion, then select Find companion. Your browser may ask to access apps on this device.';

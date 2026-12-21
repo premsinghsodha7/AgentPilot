@@ -11,6 +11,9 @@ let next=1; const timers=new Map();
 const context = {document:{getElementById:element,body:{classList:{add(){},remove(){}}}}, navigator:{userAgent:'macOS'}, location:{search:'?port=50127'}, URL, URLSearchParams,
   window:{addEventListener(type,fn){messages[type]=fn;}}, setInterval(fn){let id=next++;timers.set(id,fn);return id;},clearInterval(id){timers.delete(id);},setTimeout(fn){let id=next++;timers.set(id,fn);return id;},clearTimeout(id){timers.delete(id);}};
 vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'),context);
+assert.equal(timers.size,0, 'do not probe loopback before the user clicks Find companion');
+assert.match(element('connectionStatus').textContent,/select Find companion/);
+element('connect').listeners.click();
 assert.equal(element('openLocalCompanion').href,'http://127.0.0.1:50127/');
 assert.equal(element('openLocalCompanion').hidden,false);
 const timeout=[...timers.values()].at(-1);timeout();

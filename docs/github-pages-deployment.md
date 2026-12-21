@@ -8,4 +8,6 @@ The public pin was installed with pipx in a fresh temporary environment on an al
 
 Embedded discovery from the live HTTPS page failed in the in-app browser and Chrome in previous tests; the cause is not established. The live page provides a direct local-companion link after bounded discovery. This fallback was tested over HTTPS through pairing and a local model reply. It opens a separate local page, not an embedded connection.
 
+Chrome's [local network access guidance](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access) describes loopback permission and recommends initiating permission-triggering requests from a user gesture. The local website candidate now waits for the user to select Find companion instead of probing on page load. This is a consent and compatibility improvement, not proof that embedded pairing is fixed; a live HTTPS test with appropriate permission is still needed.
+
 Per-model peak RAM remains experimental and must not be represented as reliable. Run the release checks described in [releasing.md](releasing.md), and verify the deployed page and exact installer pin before retiring earlier distribution paths.
