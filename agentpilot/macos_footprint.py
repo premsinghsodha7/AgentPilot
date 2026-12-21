@@ -57,7 +57,9 @@ class FootprintObserver:
         self.root_start = initial['start']
         while not self.stop_event.is_set():
             current = process_footprint(self.root_pid)
-            if current is None or current['start'] != self.root_start: break
+            if current is None or current['start'] != self.root_start:
+                self.error = 'Root process exited or changed; observation is incomplete.'
+                break
             try:
                 output = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=3, check=True).stdout
                 rows = []

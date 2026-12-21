@@ -31,3 +31,10 @@ class FootprintTests(unittest.TestCase):
         self.assertGreater(result['samples'], 0)
         self.assertEqual(result['observed_processes'], 2)
         self.assertEqual(result['largest_single_process_peak_bytes'], 200)
+
+    def test_root_loss_is_not_reported_as_complete(self):
+        with patch('agentpilot.macos_footprint.process_footprint', side_effect=[{'start': 1, 'peak_bytes': 100}, None]):
+            observer = FootprintObserver(10, interval=.01); observer.start()
+            observer.thread.join(timeout=2); result = observer.stop()
+        self.assertIn('incomplete', result['error'])
+        self.assertIsNone(result['largest_single_process_peak_bytes'])
