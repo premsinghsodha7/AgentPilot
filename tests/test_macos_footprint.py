@@ -18,11 +18,12 @@ class FootprintTests(unittest.TestCase):
         state = process_footprint(os.getpid())
         self.assertIsNotNone(state)
         self.assertGreater(state['start'], 0)
+        self.assertGreater(state['current_bytes'], 0)
         self.assertGreater(state['peak_bytes'], 0)
         self.assertGreaterEqual(process_peak_footprint(os.getpid()), state['peak_bytes'])
 
     def test_observer_reports_largest_single_process_not_sum(self):
-        def footprint(pid): return {'start': pid * 10, 'peak_bytes': {10: 100, 11: 200, 20: 900}[pid]}
+        def footprint(pid): return {'start': pid * 10, 'current_bytes': {10: 40, 11: 60, 20: 900}[pid], 'peak_bytes': {10: 100, 11: 200, 20: 900}[pid]}
         with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n11 10\n20 1\n')):
             observer = FootprintObserver(10, interval=.01); observer.start()
             deadline = time.monotonic() + 2
@@ -31,6 +32,7 @@ class FootprintTests(unittest.TestCase):
         self.assertGreater(result['samples'], 0)
         self.assertEqual(result['observed_processes'], 2)
         self.assertEqual(result['largest_single_process_peak_bytes'], 200)
+        self.assertEqual(result['sampled_tree_footprint_bytes'], 100)
 
     def test_root_loss_is_not_reported_as_complete(self):
         with patch('agentpilot.macos_footprint.process_footprint', side_effect=[{'start': 1, 'peak_bytes': 100}, None]):
@@ -68,7 +70,7 @@ class FootprintTests(unittest.TestCase):
         self.assertIsNone(result['largest_single_process_peak_bytes'])
 
     def test_missing_child_invalidates_the_run(self):
-        def footprint(pid): return {'start': 1, 'peak_bytes': 100} if pid == 10 else None
+        def footprint(pid): return {'start': 1, 'current_bytes': 50, 'peak_bytes': 100} if pid == 10 else None
         with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n11 10\n')):
             observer = FootprintObserver(10, interval=.01); observer.start()
             observer.thread.join(timeout=2); result = observer.stop()
@@ -84,11 +86,35 @@ class FootprintTests(unittest.TestCase):
 
     def test_reused_child_pid_invalidates_the_run(self):
         def footprint(pid):
-            if pid == 10: return {'start': 1, 'peak_bytes': 100}
-            return {'start': 3, 'peak_bytes': 200}
+            if pid == 10: return {'start': 1, 'current_bytes': 50, 'peak_bytes': 100}
+            return {'start': 3, 'current_bytes': 60, 'peak_bytes': 200}
         with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n11 10\n')):
             observer = FootprintObserver(10, interval=.01)
             observer.pid_starts[11] = 2
             observer.start(); observer.thread.join(timeout=2); result = observer.stop()
         self.assertIn('reused', result['error'])
         self.assertIsNone(result['largest_single_process_peak_bytes'])
+        self.assertIsNone(result['sampled_tree_footprint_bytes'])
+
+    def test_missing_current_footprint_invalidates_sample(self):
+        with patch('agentpilot.macos_footprint.process_footprint', return_value={'start': 1, 'peak_bytes': 100}), patch('agentpilot.macos_footprint.subprocess.run', return_value=SimpleNamespace(stdout='10 1\n')):
+            observer = FootprintObserver(10, interval=.01); observer.start()
+            observer.thread.join(timeout=2); result = observer.stop()
+        self.assertIn('incomplete', result['error'])
+        self.assertIsNone(result['sampled_tree_footprint_bytes'])
+
+    def test_tree_sample_does_not_add_lifetime_peaks(self):
+        frame = [0]
+        observer = FootprintObserver(10, interval=.001)
+        def listing(*args, **kwargs):
+            frame[0] += 1
+            return SimpleNamespace(stdout='10 1\n11 10\n')
+        def footprint(pid):
+            if frame[0] >= 2 and pid == 11: observer.stop_event.set()
+            current = 90 if (pid == 10 and frame[0] == 1) or (pid == 11 and frame[0] >= 2) else 10
+            return {'start': pid, 'current_bytes': current, 'peak_bytes': 100}
+        with patch('agentpilot.macos_footprint.process_footprint', side_effect=footprint), patch('agentpilot.macos_footprint.subprocess.run', side_effect=listing):
+            observer.start(); observer.thread.join(timeout=2); result = observer.stop()
+        self.assertEqual(result['samples'], 2)
+        self.assertEqual(result['sampled_tree_footprint_bytes'], 100)
+        self.assertEqual(result['largest_single_process_peak_bytes'], 100)

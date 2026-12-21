@@ -22,7 +22,7 @@ class _RusageInfoV4(ctypes.Structure):
 
 
 def process_footprint(pid):
-    """Return process start time and lifetime maximum footprint, or None."""
+    """Return process identity, current footprint and lifetime maximum, or None."""
     if sys.platform != 'darwin' or type(pid) is not int or pid <= 0: return None
     try:
         lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
@@ -31,7 +31,7 @@ def process_footprint(pid):
         call.restype = ctypes.c_int
         result = _RusageInfoV4()
         if call(pid, 4, ctypes.byref(result)) != 0: return None
-        return {'start': result.proc_start_abstime, 'peak_bytes': result.lifetime_max_phys_footprint}
+        return {'start': result.proc_start_abstime, 'current_bytes': result.phys_footprint, 'peak_bytes': result.lifetime_max_phys_footprint}
     except (OSError, AttributeError): return None
 
 
@@ -43,12 +43,14 @@ def process_peak_footprint(pid):
 class FootprintObserver:
     """Observe individual process high-water values in an owned process tree.
 
-    Does not sum non-simultaneous maxima and cannot detect every short-lived child.
+    Samples current footprints sequentially; samples can miss short-lived children
+    and shared pages or GPU allocations may make sums misleading. Never treat the
+    sampled total as an exact system, GPU, or per-model peak.
     """
     def __init__(self, root_pid, interval=0.1):
         if type(root_pid) is not int or root_pid <= 0: raise ValueError('A positive root PID is required.')
         self.root_pid = root_pid; self.interval = interval; self.stop_event = threading.Event()
-        self.records = {}; self.pid_starts = {}; self.samples = 0; self.root_start = None; self.error = None
+        self.records = {}; self.pid_starts = {}; self.samples = 0; self.sampled_tree_footprint_bytes = None; self.root_start = None; self.error = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):
@@ -74,6 +76,7 @@ class FootprintObserver:
                     expanded = pids | {pid for pid, parent in rows if parent in pids}
                     if expanded == pids: break
                     pids = expanded
+                total = 0
                 for pid in pids:
                     item = process_footprint(pid)
                     if item is None:
@@ -85,11 +88,15 @@ class FootprintObserver:
                     if previous_start is not None and previous_start != item['start']:
                         self.error = 'A process ID was reused; observation is incomplete.'; break
                     self.pid_starts[pid] = item['start']
+                    if type(item.get('current_bytes')) is not int or item['current_bytes'] < 0:
+                        self.error = 'A current process footprint was unavailable; observation is incomplete.'; break
+                    total += item['current_bytes']
                     if item:
                         key = (pid, item['start'])
                         self.records[key] = max(self.records.get(key, 0), item['peak_bytes'])
-                self.samples += 1
                 if self.error: break
+                self.samples += 1
+                self.sampled_tree_footprint_bytes = max(self.sampled_tree_footprint_bytes or 0, total)
             except (OSError, subprocess.SubprocessError): self.error = 'Process-tree listing unavailable.'; break
             self.stop_event.wait(self.interval)
 
@@ -98,8 +105,9 @@ class FootprintObserver:
         self.stop_event.set(); self.thread.join(timeout=4)
         if self.thread.is_alive():
             return {'samples': self.samples, 'observed_processes': len(self.records),
-                    'largest_single_process_peak_bytes': None, 'error': 'Observer did not stop; observation is incomplete.'}
+                    'largest_single_process_peak_bytes': None, 'sampled_tree_footprint_bytes': None, 'error': 'Observer did not stop; observation is incomplete.'}
         if not self.samples and not self.error:
             self.error = 'No process-tree samples were collected; observation is incomplete.'
         return {'samples': self.samples, 'observed_processes': len(self.records),
-                'largest_single_process_peak_bytes': None if self.error else max(self.records.values(), default=None), 'error': self.error}
+                'largest_single_process_peak_bytes': None if self.error else max(self.records.values(), default=None),
+                'sampled_tree_footprint_bytes': None if self.error else self.sampled_tree_footprint_bytes, 'error': self.error}
