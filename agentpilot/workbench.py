@@ -51,8 +51,7 @@ def validate_mobile_origin(value):
             or len(hostname) > 253 or any(len(label) > 63 for label in hostname.split('.')) or (port is not None and not 1 <= port <= 65535)):
         raise ValueError('Use an HTTPS device origin such as https://computer.your-tailnet.ts.net, with no path or credentials.')
     return f'https://{hostname}' + (f':{port}' if port not in (None, 443) else '')
-WEBSITE_ORIGIN = "https://agentpilot-prem.premsinghsodha7.chatgpt.site"
-GITHUB_PAGES_ORIGIN = "https://premsinghsodha7.github.io"
+WEBSITE_ORIGIN = "https://premsinghsodha7.github.io"
 
 
 def repeats_last_execution(proposal, history):
@@ -533,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        ancestors = f"'self' {WEBSITE_ORIGIN} {GITHUB_PAGES_ORIGIN}" if self.server.website_enabled else "'none'"
+        ancestors = f"'self' {WEBSITE_ORIGIN}" if self.server.website_enabled else "'none'"
         self.send_header("Content-Security-Policy", f"default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors {ancestors}")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
@@ -835,7 +834,7 @@ def main():
         print(f"Port 8765 is in use; starting a separate companion on port {server.server_port}.", flush=True)
     url = f"http://127.0.0.1:{server.server_port}/#{server.token}"
     print(f"Open this private local URL: {url}", flush=True)
-    website_url = "https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html"
+    website_url = "https://premsinghsodha7.github.io/agentpilot/workspace.html"
     if args.website:
         if server.server_port != 8765:
             website_url += f"?port={server.server_port}"

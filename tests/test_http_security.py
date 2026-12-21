@@ -244,10 +244,10 @@ class HttpSecurityTests(unittest.TestCase):
             connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
             connection.request("GET", "/")
             response = connection.getresponse()
-            self.assertIn("frame-ancestors 'self' https://agentpilot-prem.premsinghsodha7.chatgpt.site", response.getheader("Content-Security-Policy"))
+            self.assertIn("frame-ancestors 'self' https://premsinghsodha7.github.io", response.getheader("Content-Security-Policy"))
             self.assertIn('https://premsinghsodha7.github.io', response.getheader('Content-Security-Policy'))
             framing = response.getheader('Content-Security-Policy').split('frame-ancestors ', 1)[1]
-            self.assertEqual(framing, "'self' https://agentpilot-prem.premsinghsodha7.chatgpt.site https://premsinghsodha7.github.io")
+            self.assertEqual(framing, "'self' https://premsinghsodha7.github.io")
             response.read(); connection.close()
             # Trusting a framing origin does not grant it API access or a pairing token.
             origin = 'https://premsinghsodha7.github.io'

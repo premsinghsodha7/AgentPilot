@@ -23,7 +23,7 @@ class LaunchTests(unittest.TestCase):
              patch.object(workbench.webbrowser, 'open') as browser, \
              patch('builtins.print'):
             workbench.main()
-        browser.assert_called_once_with('https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html')
+        browser.assert_called_once_with('https://premsinghsodha7.github.io/agentpilot/workspace.html')
         self.assertNotIn(server.token, browser.call_args.args[0])
 
     def test_website_port_collision_uses_free_port_without_exposing_token(self):
@@ -36,7 +36,7 @@ class LaunchTests(unittest.TestCase):
              patch('builtins.print'):
             workbench.main()
         self.assertEqual([call.args[0] for call in factory.call_args_list], [('127.0.0.1', 8765), ('127.0.0.1', 0)])
-        browser.assert_called_once_with('https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html?port=43210')
+        browser.assert_called_once_with('https://premsinghsodha7.github.io/agentpilot/workspace.html?port=43210')
         self.assertNotIn(server.token, browser.call_args.args[0])
 
     def test_explicit_occupied_port_gives_actionable_error(self):
