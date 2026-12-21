@@ -1,10 +1,10 @@
 // Set to the full published commit containing agentpilot-setup before release.
-const GUIDED_RELEASE_SHA = '09524365444f38882659dc1790249a0105679426';
+const GUIDED_RELEASE_SHA = 'f739d5e5399ad04480d3e503b45323ba0a9623d5';
 const GUIDED_RELEASE_VERIFIED = true; // Public pinned archive tested with pipx on macOS arm64.
 const setup = {
   mac: `brew install pipx ollama\npipx install https://github.com/premsinghsodha7/AgentPilot/archive/${GUIDED_RELEASE_SHA || 'RELEASE_COMMIT'}.zip\n~/.local/bin/agentpilot-setup`,
-  linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/09524365444f38882659dc1790249a0105679426.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
-  windows: `py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/09524365444f38882659dc1790249a0105679426.zip\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`
+  linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/f739d5e5399ad04480d3e503b45323ba0a9623d5.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
+  windows: `py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/f739d5e5399ad04480d3e503b45323ba0a9623d5.zip\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`
 };
 const platforms = {
   mac: ['downloads/AgentPilot-macOS.zip', 'Download macOS launcher', 'Unzip the download, then open AgentPilot.command.'],
