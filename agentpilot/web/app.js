@@ -922,7 +922,9 @@ async function pollComparison() {
       const article = document.createElement('article'), heading = document.createElement('strong'), detail = document.createElement('p'), list = document.createElement('ul');
       heading.textContent = result.model;
       const allocation = typeof result.ollama_loaded_bytes === 'number' ? `${(result.ollama_loaded_bytes / 1024 ** 3).toFixed(2)} GiB` : 'unavailable';
-      detail.textContent = `${result.cases.filter(item => item.passed).length}/${result.cases.length} exact matches · Ollama-reported loaded allocation: ${allocation} · Peak RAM: not measured`;
+      const count = result.rss_samples || 0;
+      const rss = typeof result.sampled_ollama_rss_bytes === 'number' ? `${(result.sampled_ollama_rss_bytes / 1024 ** 3).toFixed(2)} GiB (${count} ${count === 1 ? 'sample' : 'samples'}${count < 3 ? '; limited sampling' : ''})` : 'unavailable';
+      detail.textContent = `${result.cases.filter(item => item.passed).length}/${result.cases.length} exact matches · Ollama-reported loaded allocation: ${allocation} · Sampled peak Ollama process-tree RSS: ${rss}`;
       list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); li.textContent = `${item.name}: ${item.passed ? 'match' : 'no match'} · ${item.seconds} s · ${item.answer}`; return li; }));
       article.append(heading, detail, list); return article;
     }));

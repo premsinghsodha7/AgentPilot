@@ -5,6 +5,7 @@ import time
 import urllib.request
 
 from .model import require_downloaded_model
+from .memory_sample import RssSampler
 
 CASES = [('Arithmetic', 'Reply with only the number: 2 + 3 = ?', '5'),
          ('Exact text', 'Reply with only this word in uppercase: ready', 'READY'),
@@ -47,9 +48,11 @@ class ModelComparison:
         threading.Thread(target=self._run, args=(generation, models), daemon=True).start()
 
     def _run(self, generation, models):
+        sampler = None
         try:
             for model in models:
                 require_downloaded_model(model)
+                sampler = RssSampler(); sampler.start()
                 cases = []
                 for name, prompt, expected in CASES:
                     with self.lock:
@@ -64,6 +67,7 @@ class ModelComparison:
                     with self.lock:
                         if self.cancelled or self.generation != generation: break
                         self.completed += 1
+                sampler.stop(); peak, samples = sampler.peak, sampler.samples; sampler = None
                 with self.lock:
                     if self.cancelled or self.generation != generation: break
                 try:
@@ -73,7 +77,8 @@ class ModelComparison:
                 except Exception: allocation = None
                 with self.lock:
                     if self.cancelled or self.generation != generation: break
-                    self.results.append({'model': model, 'cases': cases, 'ollama_loaded_bytes': allocation, 'peak_ram_bytes': None})
+                    self.results.append({'model': model, 'cases': cases, 'ollama_loaded_bytes': allocation, 'peak_ram_bytes': None,
+                                         'sampled_ollama_rss_bytes': peak, 'rss_samples': samples})
             with self.lock:
                 if self.generation == generation:
                     self.status = 'idle' if self.cancelled else 'finished'
@@ -83,6 +88,8 @@ class ModelComparison:
                 if self.generation == generation:
                     self.status = 'idle' if self.cancelled else 'error'
                     self.message = 'Comparison stopped.' if self.cancelled else 'Comparison failed. Check Ollama and the selected downloaded models.'
+        finally:
+            if sampler is not None: sampler.stop()
 
     def cancel(self):
         with self.lock:
