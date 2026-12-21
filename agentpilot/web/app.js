@@ -1198,6 +1198,7 @@ function clearNativeWindowList(resetConsent = true) {
   $('nativeCapture').disabled = true; $('nativeCaptureConsent').checked = false;
   if (resetConsent) $('nativeListConsent').checked = false;
 }
+let renderedSnapshotAnswer = '';
 function discardSnapshotView() {
   clearNativeWindowList(); nativeCapturePending = false; $('nativeWindowStatus').textContent = 'Window titles are listed only after consent.';
   windowCaptureEpoch++;
@@ -1208,7 +1209,7 @@ function discardSnapshotView() {
   for (const slot of ['before', 'after']) { $(`${slot}Preview`).hidden = true; $(`${slot}Image`).removeAttribute('src'); }
   $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
   $('compareSnapshotPixels').disabled = true; $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
-  $('snapshotAnswer').hidden = true; $('snapshotAnswer').textContent = '';
+  $('snapshotAnswer').hidden = true; $('snapshotAnswer').replaceChildren(); renderedSnapshotAnswer = '';
   $('ocrCanvas').hidden = true; $('ocrCanvas').width = 0; $('ocrCanvas').height = 0;
   $('ocrText').hidden = true; $('ocrText').textContent = ''; $('ocrAttach').hidden = true; $('ocrConsent').checked = false; $('ocrFilter').value = '';
   $('ocrStatus').textContent = 'Choose a captured snapshot.';
@@ -1289,7 +1290,10 @@ function renderSnapshots(state) {
     else $(`${slot}Image`).removeAttribute('src');
   }
   $('snapshotAnswer').hidden = !state.answer;
-  $('snapshotAnswer').textContent = state.answer || '';
+  if ((state.answer || '') !== renderedSnapshotAnswer) {
+    renderedSnapshotAnswer = state.answer || '';
+    $('snapshotAnswer').replaceChildren(...(renderedSnapshotAnswer ? [renderMarkdown(renderedSnapshotAnswer)] : []));
+  }
   $('askSnapshot').disabled = ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status) || snapshotCaptureTimer !== null;
 }
 $('compareSnapshotPixels').addEventListener('click', async () => {

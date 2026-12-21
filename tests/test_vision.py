@@ -92,3 +92,4 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(message['images']), 2)
         self.assertIn('before, then after', message['content'])
         self.assertIn('does not prove', message['content'])
+        self.assertIn('Do not infer that an action or transaction caused a difference', message['content'])

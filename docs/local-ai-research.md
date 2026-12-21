@@ -8,6 +8,8 @@ The desktop panel now provides explicit consent, a delayed capture, preview, and
 
 In a synthetic pair displaying `Balance: 120 AED` and `Balance: 145 AED`, the installed Qwen 3.5 4B model initially read the first value as 12. After adding an instruction to treat uncertain characters cautiously, a repeat returned both values correctly and said a change did not prove action success; local Tesseract also read both values correctly in that repeat. These individual runs do not establish numeric reliability. The interface asks users to review values and offers local OCR as a second, fallible reading. Vision image requests explicitly bypass environment proxies when connecting to loopback Ollama.
 
+A subsequent interface test captured two separately created synthetic macOS windows as before and after, reviewed the pair, sent them to Qwen 3.5 4B with consent, displayed a pixel-difference overlay, and cleared the snapshots. The model read both amounts correctly but incorrectly suggested an action had caused the change; the windows were independent. The prompt now explicitly cautions against inferring causation, and the UI renders the answer with the same sanitized Markdown renderer as chat. A further UI test using preloaded synthetic images displayed a formatted answer with both values and no causal claim. This limited retest does not guarantee correct model reasoning, isolation on other OS versions, or action verification.
+
 ## Later research
 
 - Speech: evaluate [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for local transcription and voice activity detection. Evaluate synthesis engines separately, including their code and voice-model licenses. Playback interruption must stop queued audio without treating interruption as approval.
