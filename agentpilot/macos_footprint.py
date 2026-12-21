@@ -51,11 +51,12 @@ class FootprintObserver:
         if type(root_pid) is not int or root_pid <= 0: raise ValueError('A positive root PID is required.')
         self.root_pid = root_pid; self.interval = interval; self.stop_event = threading.Event()
         self.records = {}; self.pid_starts = {}; self.samples = 0; self.sampled_tree_footprint_bytes = None; self.root_start = None; self.error = None
+        self.ready_event = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self):
         initial = process_footprint(self.root_pid)
-        if initial is None: self.error = 'Root process footprint unavailable.'; return
+        if initial is None: self.error = 'Root process footprint unavailable.'; self.ready_event.set(); return
         self.root_start = initial['start']
         while not self.stop_event.is_set():
             current = process_footprint(self.root_pid)
@@ -97,10 +98,15 @@ class FootprintObserver:
                 if self.error: break
                 self.samples += 1
                 self.sampled_tree_footprint_bytes = max(self.sampled_tree_footprint_bytes or 0, total)
+                self.ready_event.set()
             except (OSError, subprocess.SubprocessError): self.error = 'Process-tree listing unavailable.'; break
             self.stop_event.wait(self.interval)
+        self.ready_event.set()
 
     def start(self): self.thread.start()
+    def wait_for_sample(self, timeout=5):
+        """Wait until one complete sample or a failure; never starts inference."""
+        return self.ready_event.wait(timeout) and self.samples > 0 and self.error is None and self.thread.is_alive()
     def stop(self):
         self.stop_event.set(); self.thread.join(timeout=4)
         if self.thread.is_alive():

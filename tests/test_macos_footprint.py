@@ -118,3 +118,9 @@ class FootprintTests(unittest.TestCase):
         self.assertEqual(result['samples'], 2)
         self.assertEqual(result['sampled_tree_footprint_bytes'], 100)
         self.assertEqual(result['largest_single_process_peak_bytes'], 100)
+
+    def test_wait_for_sample_rejects_observer_failure(self):
+        with patch('agentpilot.macos_footprint.process_footprint', return_value=None):
+            observer = FootprintObserver(10); observer.start()
+            self.assertFalse(observer.wait_for_sample(timeout=1))
+            self.assertIn('unavailable', observer.stop()['error'])
