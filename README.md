@@ -2,7 +2,9 @@
 
 An experimental browser agent that connects a local vision model to a dedicated Chromium session. Its local workbench displays the browser view and proposed action for human approval; a separate terminal mode can record an audit trail containing event metadata only.
 
-**[Open the AgentPilot workspace](https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html)** for setup instructions and a full-page connection to your local companion. The [project website](https://agentpilot-prem.premsinghsodha7.chatgpt.site) has model links and safety boundaries.
+**[Open the AgentPilot workspace](https://premsinghsodha7.github.io/agentpilot/workspace.html)** for setup instructions and a connection to your local companion. The [project website](https://premsinghsodha7.github.io/agentpilot/) has model links and safety boundaries.
+
+The website links to an experimental companion candidate that is newer than this default branch. Automatic embedded discovery may fail; use the direct local companion link. See [release verification guidance](docs/releasing.md).
 
 ## What it demonstrates
 
@@ -86,7 +88,7 @@ The workspace provides a downloadable macOS or Windows launcher and Linux script
 
 Once the companion is running, the website attempts to find it at the selected loopback port. Pair with the private code inside the companion frame. Installed Ollama models are detected automatically; if none are available, the workbench offers an explicit Qwen 3.5 4B download with progress and cancellation. A model download consumes bandwidth and disk space; check its license and hardware needs first.
 
-Start the local companion with `agentpilot-workbench --website`. This opts in to embedding only by the official AgentPilot website and uses port 8765 by default, or an available port if 8765 is occupied. The website link includes the chosen port; `--port` selects one explicitly. Open the [full-page workspace](https://agentpilot-prem.premsinghsodha7.chatgpt.site/workspace.html), select **Connect workspace**, and enter the private code printed after `#` in the terminal URL **inside the companion frame**. Your browser may ask for loopback-network permission. The website and local frame are different origins: the page does not receive the code or direct access to the companion API. Treat the official site as trusted while it is connected. **Revoke access** rotates the code and stops active sessions; the new code is printed in the companion terminal. Stopping the companion also invalidates its code. Local HTTP token and origin checks remain in force.
+Start the local companion with `agentpilot-workbench --website`. This opts in to embedding only by the official AgentPilot website and uses port 8765 by default, or an available port if 8765 is occupied. The website link includes the chosen port; `--port` selects one explicitly. Open the [full-page workspace](https://premsinghsodha7.github.io/agentpilot/workspace.html), and enter the private code printed after `#` in the terminal URL only in the local companion pairing form. If embedded discovery fails, use **Open the local companion directly**. Your browser may ask for loopback-network permission. The website and local frame are different origins: the page does not receive the code or direct access to the companion API. Treat the official site as trusted while it is connected. **Revoke access** rotates the code and stops active sessions; the new code is printed in the companion terminal. Stopping the companion also invalidates its code. Local HTTP token and origin checks remain in force.
 
 Use the download form to request an Ollama model by name. Downloads consume disk space and bandwidth and may retain partial files after cancellation. Check each model's license and hardware requirements first. Local inference depends on your Ollama configuration; use its local-only mode if you require it.
 

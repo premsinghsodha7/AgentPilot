@@ -217,7 +217,7 @@ class HttpSecurityTests(unittest.TestCase):
             connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
             connection.request("GET", "/")
             response = connection.getresponse()
-            self.assertIn("frame-ancestors 'self' https://agentpilot-prem.premsinghsodha7.chatgpt.site", response.getheader("Content-Security-Policy"))
+            self.assertIn("frame-ancestors 'self' https://premsinghsodha7.github.io", response.getheader("Content-Security-Policy"))
             response.read(); connection.close()
         finally:
             self.server.website_enabled = False

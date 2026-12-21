@@ -1507,4 +1507,4 @@ $('revoke').addEventListener('click', async () => {
   } catch (err) { $('error').textContent = err.message; }
 });
 if (token) connect(); else showPairing();
-if (window.parent !== window) window.parent.postMessage({type: 'agentpilot:ready'}, 'https://agentpilot-prem.premsinghsodha7.chatgpt.site');
+if (window.parent !== window) window.parent.postMessage({type: 'agentpilot:ready'}, 'https://premsinghsodha7.github.io');
