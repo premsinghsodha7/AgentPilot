@@ -917,6 +917,8 @@ async function pollComparison() {
     const state = await api('/api/comparison'); const busy = ['running', 'cancelling'].includes(state.status);
     latestComparisonState = state.status === 'finished' && state.results.length ? state : null;
     $('comparisonCopy').disabled = !latestComparisonState;
+    $('comparisonReportPreview').hidden = !latestComparisonState;
+    $('comparisonReportText').textContent = latestComparisonState ? AgentPilotComparisonReport.format(latestComparisonState) : '';
     $('comparisonStatus').textContent = state.message; $('comparisonStart').disabled = busy; $('comparisonStop').hidden = !busy; $('comparisonStop').disabled = state.status === 'cancelling';
     $('comparisonProgress').hidden = !busy && state.status !== 'finished';
     $('comparisonProgress').max = state.total || 6; $('comparisonProgress').value = state.completed || 0;
@@ -940,6 +942,7 @@ $('comparisonPanel').addEventListener('toggle', () => { if ($('comparisonPanel')
 $('comparisonStart').addEventListener('click', async () => {
   if (!$('comparisonConsent').checked) { $('comparisonStatus').textContent = 'Confirm the synthetic comparison first.'; return; }
   latestComparisonState = null; $('comparisonCopy').disabled = true;
+  $('comparisonReportPreview').hidden = true; $('comparisonReportText').textContent = ''; $('comparisonCopyStatus').textContent = 'Reports contain model names, results and memory observations. Review before sharing.';
   try { await api('/api/comparison/start', {models: [$('comparisonA').value, $('comparisonB').value], mode: $('comparisonMode').value, consent: true}); await pollComparison(); }
   catch (err) { $('comparisonStatus').textContent = err.message; }
 });
@@ -949,7 +952,7 @@ $('comparisonStop').addEventListener('click', async () => {
 $('comparisonCopy').addEventListener('click', async () => {
   if (!latestComparisonState) return;
   try { await navigator.clipboard.writeText(AgentPilotComparisonReport.format(latestComparisonState)); $('comparisonCopyStatus').textContent = 'Comparison copied. Review it before sharing.'; }
-  catch (_) { $('comparisonCopyStatus').textContent = 'Copy unavailable in this browser.'; }
+  catch (_) { $('comparisonReportPreview').open = true; $('comparisonCopyStatus').textContent = 'Copy unavailable in this browser. Select the report text below to copy it.'; }
 });
 async function pollModels(generation) {
   if (generation !== pollGeneration) return;
