@@ -245,7 +245,13 @@ class HttpSecurityTests(unittest.TestCase):
             connection.request("GET", "/")
             response = connection.getresponse()
             self.assertIn("frame-ancestors 'self' https://agentpilot-prem.premsinghsodha7.chatgpt.site", response.getheader("Content-Security-Policy"))
+            self.assertIn('https://premsinghsodha7.github.io', response.getheader('Content-Security-Policy'))
+            framing = response.getheader('Content-Security-Policy').split('frame-ancestors ', 1)[1]
+            self.assertEqual(framing, "'self' https://agentpilot-prem.premsinghsodha7.chatgpt.site https://premsinghsodha7.github.io")
             response.read(); connection.close()
+            # Trusting a framing origin does not grant it API access or a pairing token.
+            origin = 'https://premsinghsodha7.github.io'
+            self.assertEqual(self.request('POST', '/api/stop', {'Origin': origin, 'X-AgentPilot-Token': self.server.token}, '{}'), 403)
         finally:
             self.server.website_enabled = False
 

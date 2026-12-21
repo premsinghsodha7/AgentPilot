@@ -52,6 +52,7 @@ def validate_mobile_origin(value):
         raise ValueError('Use an HTTPS device origin such as https://computer.your-tailnet.ts.net, with no path or credentials.')
     return f'https://{hostname}' + (f':{port}' if port not in (None, 443) else '')
 WEBSITE_ORIGIN = "https://agentpilot-prem.premsinghsodha7.chatgpt.site"
+GITHUB_PAGES_ORIGIN = "https://premsinghsodha7.github.io"
 
 
 def repeats_last_execution(proposal, history):
@@ -532,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        ancestors = f"'self' {WEBSITE_ORIGIN}" if self.server.website_enabled else "'none'"
+        ancestors = f"'self' {WEBSITE_ORIGIN} {GITHUB_PAGES_ORIGIN}" if self.server.website_enabled else "'none'"
         self.send_header("Content-Security-Policy", f"default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors {ancestors}")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
