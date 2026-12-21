@@ -1,0 +1,26 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const els = new Map(), messages = {};
+function element(id) {
+  if (!els.has(id)) els.set(id, {id, value:'', hidden:false, disabled:false, listeners:{}, classList:{toggle(){},add(){},remove(){}}, setAttribute(){}, removeAttribute(){}, addEventListener(type,fn){this.listeners[type]=fn;}, contentWindow:{}});
+  return els.get(id);
+}
+element('workspaceShell').hidden = true;
+let next=1; const timers=new Map();
+const context = {document:{getElementById:element,body:{classList:{add(){},remove(){}}}}, navigator:{userAgent:'macOS'}, location:{search:'?port=50127'}, URL, URLSearchParams,
+  window:{addEventListener(type,fn){messages[type]=fn;}}, setInterval(fn){let id=next++;timers.set(id,fn);return id;},clearInterval(id){timers.delete(id);},setTimeout(fn){let id=next++;timers.set(id,fn);return id;},clearTimeout(id){timers.delete(id);}};
+vm.runInNewContext(fs.readFileSync('docs/workspace.js','utf8'),context);
+assert.equal(element('openLocalCompanion').href,'http://127.0.0.1:50127/');
+assert.equal(element('openLocalCompanion').hidden,false);
+const timeout=[...timers.values()].at(-1);timeout();
+assert.match(element('connectionStatus').textContent,/did not respond/);
+assert.equal(timers.size,0);
+element('port').value='bad';element('port').listeners.input();assert.equal(element('openLocalCompanion').hidden,true);
+element('connect').listeners.click();assert.match(element('connectionStatus').textContent,/Enter a port/);
+element('port').value='50127';element('connect').listeners.click();
+messages.message({origin:'https://evil.example',source:element('companion').contentWindow,data:{type:'agentpilot:ready'}});
+assert.notEqual(element('workspaceShell').hidden,false);
+messages.message({origin:'http://127.0.0.1:50127',source:element('companion').contentWindow,data:{type:'agentpilot:ready'}});
+assert.equal(element('welcome').hidden,true);assert.equal(element('workspaceShell').hidden,false);
+console.log('Pages discovery fallback checks passed.');

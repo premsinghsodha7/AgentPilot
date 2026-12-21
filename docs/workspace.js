@@ -70,16 +70,19 @@ $('downloadLauncher').addEventListener('click', async event => {
 $('copySetup').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('setupCommands').textContent); $('copySetup').textContent = 'Copied'; setTimeout(() => $('copySetup').textContent = 'Copy setup commands', 2000); } catch (_) { $('copySetup').textContent = 'Select and copy the commands'; } });
 const requestedPort = new URLSearchParams(location.search).get('port');
 if (requestedPort && /^[0-9]{1,5}$/.test(requestedPort) && Number(requestedPort) >= 1 && Number(requestedPort) <= 65535) $('port').value = requestedPort;
-let expectedOrigin = '', timer = null;
-function stopLooking() { if (timer !== null) clearInterval(timer); timer = null; }
+let expectedOrigin = '', timer = null, timeout = null;
+function stopLooking() { if (timer !== null) clearInterval(timer); if (timeout !== null) clearTimeout(timeout); timer = null; timeout = null; }
 function findCompanion() {
   const port = Number($('port').value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) { $('connectionStatus').textContent = 'Enter a port from 1 to 65535.'; return; }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { stopLooking(); $('openLocalCompanion').hidden = true; $('connectionStatus').textContent = 'Enter a port from 1 to 65535.'; return; }
   stopLooking(); expectedOrigin = `http://127.0.0.1:${port}`;
+  $('openLocalCompanion').href = expectedOrigin + '/'; $('openLocalCompanion').hidden = false;
   $('connectionStatus').textContent = 'Looking for the companion. Start it and allow local-network access if asked.';
   const probe = () => { $('companion').src = expectedOrigin + '/'; };
   probe(); timer = setInterval(probe, 5000);
+  timeout = setTimeout(() => { stopLooking(); $('connectionStatus').textContent = 'The embedded companion did not respond. Check its port and browser local-network permission, or open it directly below and enter the code there.'; }, 15000);
 }
+$('port').addEventListener('input', () => { stopLooking(); expectedOrigin = ''; $('openLocalCompanion').hidden = true; $('connectionStatus').textContent = 'Port changed. Select Find companion to try again.'; });
 $('connect').addEventListener('click', findCompanion);
 window.addEventListener('message', event => {
   if (event.origin !== expectedOrigin || event.source !== $('companion').contentWindow || !event.data || event.data.type !== 'agentpilot:ready') return;
