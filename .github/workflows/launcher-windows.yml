@@ -1,7 +1,11 @@
 name: Windows launcher smoke
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   launcher:
     runs-on: windows-latest

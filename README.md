@@ -4,6 +4,8 @@ An experimental browser agent that connects a local vision model to a dedicated 
 
 **[Open the AgentPilot workspace](https://premsinghsodha7.github.io/agentpilot/workspace.html)** for setup instructions and a connection to your local companion. The [project website](https://premsinghsodha7.github.io/agentpilot/) has model links and safety boundaries.
 
+For maintainers: see [release and verification guidance](docs/releasing.md) and the [GitHub Pages deployment notes](docs/github-pages-deployment.md).
+
 ## What it demonstrates
 
 - Screen → vision model → validated action → human approval → browser → next screen loop, with prior action details and outcomes provided to the local model.
