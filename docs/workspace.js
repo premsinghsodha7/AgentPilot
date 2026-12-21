@@ -1,9 +1,10 @@
 // Set to the full published commit containing agentpilot-setup before release.
-const GUIDED_RELEASE_SHA = null;
+const GUIDED_RELEASE_SHA = '09524365444f38882659dc1790249a0105679426';
+const GUIDED_RELEASE_VERIFIED = false; // Enable only after a real pinned-archive installation test.
 const setup = {
   mac: `brew install pipx ollama\npipx install https://github.com/premsinghsodha7/AgentPilot/archive/${GUIDED_RELEASE_SHA || 'RELEASE_COMMIT'}.zip\n~/.local/bin/agentpilot-setup`,
-  linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/800269ac28d36c420d4af4733c398345ecaefe6f.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
-  windows: `py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/800269ac28d36c420d4af4733c398345ecaefe6f.zip\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`
+  linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/09524365444f38882659dc1790249a0105679426.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
+  windows: `py -3 -m venv "$env:LOCALAPPDATA\\AgentPilot\\companion-venv"\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/09524365444f38882659dc1790249a0105679426.zip\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\python.exe" -m playwright install --no-shell chromium\n& "$env:LOCALAPPDATA\\AgentPilot\\companion-venv\\Scripts\\agentpilot-workbench.exe" --website`
 };
 const platforms = {
   mac: ['downloads/AgentPilot-macOS.zip', 'Download macOS launcher', 'Unzip the download, then open AgentPilot.command.'],
@@ -14,8 +15,8 @@ const $ = id => document.getElementById(id);
 function platform(name) {
   $('launcherFeedback').hidden = true; $('launcherFallback').hidden = true;
   const guided = name === 'mac';
-  $('setupCommands').textContent = setup[name]; $('platformHelp').textContent = guided ? (GUIDED_RELEASE_SHA ? 'In Terminal, run these commands one at a time.' : 'Preview only: a verified release must be pinned before these commands can be used.') : platforms[name][2];
-  $('guidedSetup').hidden = !guided; $('legacyLauncher').hidden = guided; $('copySetup').disabled = guided && !GUIDED_RELEASE_SHA;
+  $('setupCommands').textContent = setup[name]; $('platformHelp').textContent = guided ? (GUIDED_RELEASE_VERIFIED ? 'In Terminal, run these commands one at a time.' : 'Preview only: the pinned installation has not been verified yet.') : platforms[name][2];
+  $('guidedSetup').hidden = !guided; $('legacyLauncher').hidden = guided; $('copySetup').disabled = guided && !GUIDED_RELEASE_VERIFIED;
   $('manualSetup').open = guided;
   $('downloadLauncher').href = platforms[name][0]; $('downloadLauncher').textContent = platforms[name][1];
   for (const id of ['mac','windows','linux']) { $(id).classList.toggle('selected', id === name); $(id).setAttribute('aria-pressed', String(id === name)); }
