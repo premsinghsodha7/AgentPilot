@@ -8,8 +8,8 @@ const setup = {
 };
 const platforms = {
   mac: ['downloads/AgentPilot-macOS.zip', 'Download macOS launcher', 'Unzip the download, then open AgentPilot.command.'],
-  windows: ['downloads/AgentPilot-Windows.cmd', 'Download Windows launcher', 'Open the downloaded command file.'],
-  linux: ['downloads/AgentPilot.command', 'Download Linux launcher', 'Run the downloaded script with bash in a terminal.']
+  windows: ['downloads/AgentPilot-Windows.cmd', 'Download Windows launcher', 'Open the downloaded command file. This pinned release has not yet been tested on Windows.'],
+  linux: ['downloads/AgentPilot.command', 'Download Linux launcher', 'Run the downloaded script with bash in a terminal. This pinned release has not yet been tested on Linux.']
 };
 const $ = id => document.getElementById(id);
 function platform(name) {
