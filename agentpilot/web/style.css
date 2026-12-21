@@ -109,3 +109,6 @@ body{background:radial-gradient(ellipse at 70% -20%,#345244 0,transparent 43%),r
 .model-comparison article{background:linear-gradient(145deg,#304537,#202e25);border-color:#617b68;border-radius:14px;box-shadow:inset 0 1px #ffffff1a,0 5px 12px #0003}
 .model-comparison progress{display:block;width:100%;height:9px;margin:12px 0;accent-color:#b1dbb6}
 .model-comparison summary:focus-visible,.model-comparison button:focus-visible,.model-comparison select:focus-visible{outline:2px solid #c0edc9;outline-offset:3px}
+/* Comparison actions share the same raised treatment as the cards. */
+.model-comparison .outline:not(:disabled){background:linear-gradient(160deg,#3b5543,#26392d);border-color:#718e77;box-shadow:inset 0 1px #ffffff25,0 3px 0 #19261d,0 8px 15px #0003}
+.model-comparison .outline:not(:disabled):active{transform:translateY(2px);box-shadow:inset 0 1px #ffffff20,0 1px 0 #19261d}

@@ -911,10 +911,12 @@ $('getStartedDownload').addEventListener('click', async () => {
 $('getStartedStop').addEventListener('click', async () => {
   try { await api('/api/download/cancel', {}); } catch (err) { $('getStartedStatus').textContent = err.message; }
 });
-let comparisonTimer = null;
+let comparisonTimer = null, latestComparisonState = null;
 async function pollComparison() {
   try {
     const state = await api('/api/comparison'); const busy = ['running', 'cancelling'].includes(state.status);
+    latestComparisonState = state.status === 'finished' && state.results.length ? state : null;
+    $('comparisonCopy').disabled = !latestComparisonState;
     $('comparisonStatus').textContent = state.message; $('comparisonStart').disabled = busy; $('comparisonStop').hidden = !busy; $('comparisonStop').disabled = state.status === 'cancelling';
     $('comparisonProgress').hidden = !busy && state.status !== 'finished';
     $('comparisonProgress').max = state.total || 6; $('comparisonProgress').value = state.completed || 0;
@@ -937,11 +939,17 @@ async function pollComparison() {
 $('comparisonPanel').addEventListener('toggle', () => { if ($('comparisonPanel').open) pollComparison(); });
 $('comparisonStart').addEventListener('click', async () => {
   if (!$('comparisonConsent').checked) { $('comparisonStatus').textContent = 'Confirm the synthetic comparison first.'; return; }
+  latestComparisonState = null; $('comparisonCopy').disabled = true;
   try { await api('/api/comparison/start', {models: [$('comparisonA').value, $('comparisonB').value], mode: $('comparisonMode').value, consent: true}); await pollComparison(); }
   catch (err) { $('comparisonStatus').textContent = err.message; }
 });
 $('comparisonStop').addEventListener('click', async () => {
   try { await api('/api/comparison/cancel', {}); await pollComparison(); } catch (err) { $('comparisonStatus').textContent = err.message; }
+});
+$('comparisonCopy').addEventListener('click', async () => {
+  if (!latestComparisonState) return;
+  try { await navigator.clipboard.writeText(AgentPilotComparisonReport.format(latestComparisonState)); $('comparisonCopyStatus').textContent = 'Comparison copied. Review it before sharing.'; }
+  catch (_) { $('comparisonCopyStatus').textContent = 'Copy unavailable in this browser.'; }
 });
 async function pollModels(generation) {
   if (generation !== pollGeneration) return;
