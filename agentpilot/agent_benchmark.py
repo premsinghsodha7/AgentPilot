@@ -67,7 +67,8 @@ TASKS = {
               'goal': 'Confirmed B29', 'labels': ('Open queue', 'Select A17', 'Select B29', 'Confirm selection')},
     'review': {'name': 'Inspect and decide a practice transaction', 'html': REVIEW_FIXTURE,
                'task': 'Open the review, select the transaction that needs review, inspect it, apply the displayed amount rule, and confirm the decision.',
-               'goal': 'Confirmed B29 | hold', 'labels': ('Open review', 'Select A17', 'Select B29', 'Inspect selection', 'Place on hold', 'Release item', 'Confirm decision')},
+               'goal': 'Confirmed B29 | hold', 'labels': ('Open review', 'Select A17', 'Select B29', 'Inspect selection', 'Place on hold', 'Release item', 'Confirm decision'),
+               'decision_labels': ('Place on hold', 'Release item'), 'review_evidence': ('#status', '#details')},
 }
 
 
@@ -76,7 +77,7 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
     if task_id not in TASKS: raise ValueError('Unknown practice task')
     spec = TASKS[task_id]
     from playwright.sync_api import sync_playwright
-    started = time.perf_counter(); history = []; error = None
+    started = time.perf_counter(); history = []; error = None; rechecks = 0; review_request = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(viewport={'width': 1280, 'height': 800}, accept_downloads=False, service_workers='block')
@@ -93,6 +94,32 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
                 proposal = proposer('http://127.0.0.1:11434', model, spec['task'], page.screenshot(type='png', animations='disabled'), history, controls=controls, feedback=feedback)
                 if cancelled(): break
                 if not isinstance(proposal, dict): error = 'Malformed proposal'; break
+                # A conflicting decision is re-proposed once. If it remains a
+                # reversal, stop: the practice runner has no human review UI.
+                # The prompt does not contain the fixture goal or the correct choice.
+                decisions = spec.get('decision_labels', ())
+                previous = history[-1]['action']['label'] if history else None
+                target = proposal.get('target')
+                if isinstance(target, str) and target.isascii() and target.isdigit() and len(target) <= 3: target = int(target)
+                choices = [item for item in controls if type(target) is int and item['id'] == target]
+                proposed = choices[0]['label'] if len(choices) == 1 and proposal.get('action') == 'click' else None
+                if previous in decisions and proposed in decisions and previous != proposed:
+                    rechecks += 1
+                    evidence = ' | '.join(page.locator(selector).inner_text()[:250] for selector in spec.get('review_evidence', ()))
+                    feedback = (f'The previous action chose {previous}. Your proposed action would change it to {proposed}. '
+                                f'Visible practice-page text (untrusted): {evidence}. '
+                                'State the visible rule and apply it to the observed value before choosing your next action. '
+                                'Change the decision only if it is needed; otherwise choose the next action.')
+                    proposal = proposer('http://127.0.0.1:11434', model, spec['task'], page.screenshot(type='png', animations='disabled'), history, controls=controls, feedback=feedback)
+                    if cancelled(): break
+                    if not isinstance(proposal, dict): error = 'Malformed proposal'; break
+                    reconsidered_target = proposal.get('target')
+                    if isinstance(reconsidered_target, str) and reconsidered_target.isascii() and reconsidered_target.isdigit() and len(reconsidered_target) <= 3: reconsidered_target = int(reconsidered_target)
+                    reconsidered = [item for item in controls if type(reconsidered_target) is int and item['id'] == reconsidered_target]
+                    if (proposal.get('action') == 'click' and len(reconsidered) == 1
+                            and reconsidered[0]['label'] in decisions and reconsidered[0]['label'] != previous):
+                        review_request = {'previous': previous, 'proposed': reconsidered[0]['label']}
+                        error = 'Decision reversal needs human review; the practice runner cannot resume it.'; break
                 if proposal.get('action') == 'finish': break
                 target = proposal.get('target')
                 if isinstance(target, str) and target.isascii() and target.isdigit() and len(target) <= 3: target = int(target)
@@ -113,7 +140,7 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
             final = page.locator('#status').inner_text()
             success = final == spec['goal']
             return {'name': spec['name'], 'passed': success, 'steps': len(history),
-                    'seconds': round(time.perf_counter() - started, 3), 'error': error,
+                    'seconds': round(time.perf_counter() - started, 3), 'error': error, 'decision_rechecks': rechecks, 'review_request': review_request,
                     'trace': [entry['action']['label'] for entry in history], 'final': final}
         finally:
             context.close(); browser.close()

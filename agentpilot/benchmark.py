@@ -81,6 +81,9 @@ class ModelComparison:
                         except Exception:
                             task = {'name': spec['name'], 'passed': None, 'steps': 0, 'seconds': None, 'error': 'Unavailable: model or isolated browser failed; check vision support and Chromium.'}
                         explanation = task['error'] or f"{task['steps']} executed steps"
+                        if task.get('decision_rechecks'): explanation += f" · {task['decision_rechecks']} decision recheck(s)"
+                        if task.get('review_request'):
+                            explanation += f" · Review reversal: {task['review_request']['previous']} → {task['review_request']['proposed']}"
                         if task.get('trace'): explanation += ' · ' + ' → '.join(task['trace'])
                         if task.get('final'): explanation += ' · Final state: ' + task['final']
                         cases.append({'name': task['name'], 'answer': explanation, 'passed': task['passed'], 'seconds': task['seconds']})

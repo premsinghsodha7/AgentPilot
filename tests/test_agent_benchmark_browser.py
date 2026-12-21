@@ -82,3 +82,28 @@ class BrowserFixtureTests(unittest.TestCase):
         wrong_decision = run_agent_task('fixture', proposer=choose('B29', 'Release item'), task_id='review')
         self.assertTrue(good['passed']); self.assertEqual(good['steps'], 5)
         self.assertFalse(wrong_item['passed']); self.assertFalse(wrong_decision['passed'])
+
+    def test_review_rechecks_reversal_and_pauses_without_executing_it(self):
+        def proposer(initial, proposed, after_recheck):
+            def next_action(base, model, task, screenshot, history, controls, feedback):
+                prefix = ['Open review', 'Select B29', 'Inspect selection', initial]
+                if len(history) < len(prefix): label = prefix[len(history)]
+                elif len(history) == len(prefix):
+                    if 'would change' in feedback:
+                        self.assertIn(initial, feedback); self.assertIn(proposed, feedback)
+                        self.assertIn('Visible practice-page text (untrusted)', feedback)
+                        self.assertIn('B29 amount: 85', feedback)
+                        label = after_recheck
+                    else: label = proposed
+                else: label = 'Confirm decision'
+                return {'action': 'click', 'target': next(c['id'] for c in controls if c['label'] == label)}
+            return next_action
+        kept = run_agent_task('fixture', proposer=proposer('Place on hold', 'Release item', 'Confirm decision'), task_id='review')
+        corrected = run_agent_task('fixture', proposer=proposer('Release item', 'Place on hold', 'Place on hold'), task_id='review')
+        changed_wrong = run_agent_task('fixture', proposer=proposer('Place on hold', 'Release item', 'Release item'), task_id='review')
+        self.assertTrue(kept['passed'])
+        self.assertFalse(corrected['passed']); self.assertFalse(changed_wrong['passed'])
+        self.assertIn('needs human review', corrected['error']); self.assertIn('needs human review', changed_wrong['error'])
+        self.assertEqual(changed_wrong['review_request'], {'previous': 'Place on hold', 'proposed': 'Release item'})
+        self.assertNotIn('Place on hold', corrected['trace']); self.assertNotIn('Release item', changed_wrong['trace'])
+        self.assertEqual([kept['decision_rechecks'], corrected['decision_rechecks'], changed_wrong['decision_rechecks']], [1, 1, 1])
