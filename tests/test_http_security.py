@@ -115,6 +115,13 @@ class HttpSecurityTests(unittest.TestCase):
             start.assert_not_called()
             self.assertEqual(self.request('POST', '/api/comparison/start', {'Origin': origin, 'X-AgentPilot-Token': token}, body), 200)
         start.assert_called_once_with(['a', 'b'], True, 'text')
+        with patch.object(self.server.comparison, 'resolve_review') as resolve:
+            review = json.dumps({'id': 'test-id', 'choice': 'keep'})
+            self.assertEqual(self.request('POST', '/api/comparison/review', {'Origin': origin}, review), 403)
+            self.assertEqual(self.request('POST', '/api/comparison/review', {'Origin': 'https://evil.example', 'X-AgentPilot-Token': token}, review), 403)
+            resolve.assert_not_called()
+            self.assertEqual(self.request('POST', '/api/comparison/review', {'Origin': origin, 'X-AgentPilot-Token': token}, review), 200)
+            resolve.assert_called_once_with('test-id', 'keep')
 
     def test_mcp_requires_local_token_and_matching_origin(self):
         origin = f'http://127.0.0.1:{self.server.server_port}'

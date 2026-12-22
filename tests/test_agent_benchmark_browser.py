@@ -101,9 +101,24 @@ class BrowserFixtureTests(unittest.TestCase):
         kept = run_agent_task('fixture', proposer=proposer('Place on hold', 'Release item', 'Confirm decision'), task_id='review')
         corrected = run_agent_task('fixture', proposer=proposer('Release item', 'Place on hold', 'Place on hold'), task_id='review')
         changed_wrong = run_agent_task('fixture', proposer=proposer('Place on hold', 'Release item', 'Release item'), task_id='review')
+        approved_change = run_agent_task('fixture', proposer=proposer('Place on hold', 'Release item', 'Release item'), task_id='review', review=lambda evidence: 'change')
         self.assertTrue(kept['passed'])
         self.assertFalse(corrected['passed']); self.assertFalse(changed_wrong['passed'])
-        self.assertIn('needs human review', corrected['error']); self.assertIn('needs human review', changed_wrong['error'])
+        self.assertIn('review cancelled or unavailable', corrected['error']); self.assertIn('review cancelled or unavailable', changed_wrong['error'])
         self.assertEqual(changed_wrong['review_request'], {'previous': 'Place on hold', 'proposed': 'Release item'})
+        self.assertTrue(approved_change['human_assisted']); self.assertFalse(approved_change['passed'])
+        self.assertEqual(approved_change['final'], 'Confirmed B29 | release')
         self.assertNotIn('Place on hold', corrected['trace']); self.assertNotIn('Release item', changed_wrong['trace'])
         self.assertEqual([kept['decision_rechecks'], corrected['decision_rechecks'], changed_wrong['decision_rechecks']], [1, 1, 1])
+
+    def test_human_can_keep_and_confirm_practice_decision(self):
+        def next_action(base, model, task, screenshot, history, controls, feedback):
+            labels = ['Open review', 'Select B29', 'Inspect selection', 'Place on hold', 'Release item']
+            label = labels[min(len(history), len(labels) - 1)]
+            return {'action': 'click', 'target': next(c['id'] for c in controls if c['label'] == label)}
+        evidence = []
+        def review(item): evidence.append(item); return 'keep'
+        result = run_agent_task('fixture', proposer=next_action, task_id='review', review=review)
+        self.assertTrue(result['passed']); self.assertTrue(result['human_assisted'])
+        self.assertEqual(result['final'], 'Confirmed B29 | hold')
+        self.assertEqual(evidence[0]['proposed'], 'Release item')

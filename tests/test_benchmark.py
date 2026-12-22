@@ -13,6 +13,20 @@ class ComparisonTests(unittest.TestCase):
         while not condition() and time.monotonic() < deadline: time.sleep(.01)
         self.assertTrue(condition())
 
+    def test_review_requires_current_id_and_can_be_cancelled(self):
+        comparison = ModelComparison(); outcome = []
+        thread = threading.Thread(target=lambda: outcome.append(comparison._review(0, {'previous': 'hold', 'proposed': 'release'})))
+        thread.start(); self.wait_for(lambda: comparison.snapshot()['status'] == 'review')
+        review_id = comparison.snapshot()['review']['id']
+        with self.assertRaises(ValueError): comparison.resolve_review('stale', 'keep')
+        with self.assertRaises(ValueError): comparison.resolve_review(review_id, 'unknown')
+        comparison.resolve_review(review_id, 'keep'); thread.join(2)
+        self.assertEqual(outcome, ['keep'])
+        with self.assertRaises(ValueError): comparison.resolve_review(review_id, 'keep')
+        thread = threading.Thread(target=lambda: outcome.append(comparison._review(0, {'previous': 'hold', 'proposed': 'release'})))
+        thread.start(); self.wait_for(lambda: comparison.snapshot()['status'] == 'review')
+        comparison.cancel(); thread.join(2); self.assertEqual(outcome[-1], None)
+
     def test_consent_validation_and_synthetic_results(self):
         comparison = ModelComparison()
         for models, consent in [(['a', 'b'], False), (['a', 'a:latest'], True), (['a'], True), (['a', ''], True)]:
@@ -72,7 +86,7 @@ class ComparisonTests(unittest.TestCase):
 
     def test_agent_mode_compares_fixture_outcomes(self):
         comparison = ModelComparison()
-        def task(model, cancelled, task_id):
+        def task(model, cancelled, task_id, review):
             return {'name': 'Practice', 'passed': model == 'a', 'steps': 2, 'seconds': 1, 'error': None,
                     'decision_rechecks': 1 if task_id == 'review' else 0,
                     'review_request': {'previous': 'Place on hold', 'proposed': 'Release item'} if task_id == 'review' else None}

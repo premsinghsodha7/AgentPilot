@@ -708,6 +708,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/comparison/cancel':
                 if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
                 self.server.comparison.cancel()
+            elif path == '/api/comparison/review':
+                if not self.local_host(): raise ValueError('Comparison review is available only on this computer.')
+                self.server.comparison.resolve_review(body.get('id'), body.get('choice'))
             elif path == '/api/memory-probe/start':
                 if not self.local_host(): raise ValueError('Memory probes are available only on this computer.')
                 self.server.memory_probe.start(body.get('model'), body.get('consent'))

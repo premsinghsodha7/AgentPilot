@@ -72,12 +72,12 @@ TASKS = {
 }
 
 
-def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='report'):
+def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='report', review=None):
     """Run allowlisted fixture actions; no network or persistent profile."""
     if task_id not in TASKS: raise ValueError('Unknown practice task')
     spec = TASKS[task_id]
     from playwright.sync_api import sync_playwright
-    started = time.perf_counter(); history = []; error = None; rechecks = 0; review_request = None
+    started = time.perf_counter(); history = []; error = None; rechecks = 0; review_request = None; guidance = ''; human_assisted = False
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(viewport={'width': 1280, 'height': 800}, accept_downloads=False, service_workers='block')
@@ -88,7 +88,7 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
             for _ in range(8):
                 if cancelled(): break
                 controls = visible_controls(page)
-                feedback = ''
+                feedback = guidance; guidance = ''
                 if history and history[-1]['action']['action'] == 'type':
                     feedback = 'The previous typing action was executed. Inspect the current page; do not repeat it unless the field is incorrect.'
                 proposal = proposer('http://127.0.0.1:11434', model, spec['task'], page.screenshot(type='png', animations='disabled'), history, controls=controls, feedback=feedback)
@@ -119,7 +119,18 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
                     if (proposal.get('action') == 'click' and len(reconsidered) == 1
                             and reconsidered[0]['label'] in decisions and reconsidered[0]['label'] != previous):
                         review_request = {'previous': previous, 'proposed': reconsidered[0]['label']}
-                        error = 'Decision reversal needs human review; the practice runner cannot resume it.'; break
+                        evidence = {'previous': previous, 'proposed': reconsidered[0]['label'], 'status': page.locator('#status').inner_text()[:250], 'details': page.locator('#details').inner_text()[:250]}
+                        choice = review(evidence) if review else None
+                        if cancelled() or choice is None: error = 'Decision review cancelled or unavailable.'; break
+                        if choice not in ('keep', 'change'): error = 'Invalid human review choice.'; break
+                        human_assisted = True
+                        if choice == 'keep':
+                            confirm = [item for item in visible_controls(page) if item['label'] == 'Confirm decision']
+                            if len(confirm) != 1: error = 'Confirm control unavailable after review.'; break
+                            page.mouse.click(confirm[0]['x'], confirm[0]['y'])
+                            history.append({'action': {'action': 'click', 'label': 'Confirm decision (human approved)'}, 'outcome': 'executed'})
+                            break
+                        guidance = f'The human reviewed and approved changing the decision to {reconsidered[0]["label"]}.'
                 if proposal.get('action') == 'finish': break
                 target = proposal.get('target')
                 if isinstance(target, str) and target.isascii() and target.isdigit() and len(target) <= 3: target = int(target)
@@ -140,7 +151,7 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
             final = page.locator('#status').inner_text()
             success = final == spec['goal']
             return {'name': spec['name'], 'passed': success, 'steps': len(history),
-                    'seconds': round(time.perf_counter() - started, 3), 'error': error, 'decision_rechecks': rechecks, 'review_request': review_request,
+                    'seconds': round(time.perf_counter() - started, 3), 'error': error, 'decision_rechecks': rechecks, 'review_request': review_request, 'human_assisted': human_assisted,
                     'trace': [entry['action']['label'] for entry in history], 'final': final}
         finally:
             context.close(); browser.close()

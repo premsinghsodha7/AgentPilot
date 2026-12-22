@@ -948,10 +948,13 @@ $('memoryProbeClear').addEventListener('click', async () => {
   try { await api('/api/memory-probe/clear', {}); await pollMemoryProbe(); }
   catch (err) { $('memoryProbeStatus').textContent = err.message; }
 });
-let comparisonTimer = null, latestComparisonState = null;
+let comparisonTimer = null, latestComparisonState = null, comparisonReviewId = null;
 async function pollComparison() {
   try {
-    const state = await api('/api/comparison'); const busy = ['running', 'cancelling'].includes(state.status);
+    const state = await api('/api/comparison'); const busy = ['running', 'review', 'cancelling'].includes(state.status);
+    comparisonReviewId = state.status === 'review' && state.review ? state.review.id : null;
+    $('comparisonReview').hidden = !comparisonReviewId;
+    $('comparisonReviewText').textContent = comparisonReviewId ? `Practice evidence: ${state.review.details}\nCurrent status: ${state.review.status}\nPrevious: ${state.review.previous}\nProposed: ${state.review.proposed}\nChoose which decision to use. This affects only the synthetic practice page.` : '';
     latestComparisonState = state.status === 'finished' && state.results.length ? state : null;
     $('comparisonCopy').disabled = !latestComparisonState;
     $('comparisonReportPreview').hidden = !latestComparisonState;
@@ -966,10 +969,10 @@ async function pollComparison() {
       const count = result.rss_samples || 0;
       const rss = typeof result.sampled_ollama_rss_bytes === 'number' ? `${(result.sampled_ollama_rss_bytes / 1024 ** 3).toFixed(2)} GiB (${count} ${count === 1 ? 'sample' : 'samples'}${count < 3 ? '; limited sampling' : ''})` : 'unavailable';
       const metric = state.mode === 'agent' ? 'fixture tasks completed' : 'exact matches';
-      const measured = result.cases.filter(item => item.passed !== null).length;
-      const score = measured ? `${result.cases.filter(item => item.passed === true).length}/${measured} ${metric}` : 'No scored results';
-      detail.textContent = `${score}${measured < result.cases.length ? ' · unavailable results excluded' : ''} · Ollama-reported loaded allocation: ${allocation} · Sampled peak Ollama process-tree RSS: ${rss}`;
-      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); const outcome = item.passed === null ? 'unavailable' : item.passed ? (state.mode === 'agent' ? 'completed' : 'match') : (state.mode === 'agent' ? 'not completed' : 'no match'); li.textContent = `${item.name}: ${outcome}${typeof item.seconds === 'number' ? ` · ${item.seconds} s` : ''} · ${item.answer}`; return li; }));
+      const scored = result.cases.filter(item => item.passed !== null && !item.human_assisted);
+      const score = scored.length ? `${scored.filter(item => item.passed === true).length}/${scored.length} unassisted ${metric}` : 'No unassisted scored results';
+      detail.textContent = `${score}${scored.length < result.cases.length ? ' · assisted and unavailable results excluded' : ''} · Ollama-reported loaded allocation: ${allocation} · Sampled peak Ollama process-tree RSS: ${rss}`;
+      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); const outcome = item.passed === null ? 'unavailable' : item.passed ? (state.mode === 'agent' ? 'completed' : 'match') : (state.mode === 'agent' ? 'not completed' : 'no match'); li.textContent = `${item.name}: ${outcome}${item.human_assisted ? ' · human assisted' : ''}${typeof item.seconds === 'number' ? ` · ${item.seconds} s` : ''} · ${item.answer}`; return li; }));
       article.append(heading, detail, list); return article;
     }));
     clearTimeout(comparisonTimer); if (busy) comparisonTimer = setTimeout(pollComparison, 1500);
@@ -985,6 +988,12 @@ $('comparisonStart').addEventListener('click', async () => {
 });
 $('comparisonStop').addEventListener('click', async () => {
   try { await api('/api/comparison/cancel', {}); await pollComparison(); } catch (err) { $('comparisonStatus').textContent = err.message; }
+});
+for (const [id, choice] of [['comparisonKeep', 'keep'], ['comparisonChange', 'change']]) $(id).addEventListener('click', async () => {
+  if (!comparisonReviewId) return;
+  const reviewId = comparisonReviewId; comparisonReviewId = null; $('comparisonReview').hidden = true;
+  try { await api('/api/comparison/review', {id: reviewId, choice}); await pollComparison(); }
+  catch (err) { $('comparisonStatus').textContent = err.message; await pollComparison(); }
 });
 $('comparisonCopy').addEventListener('click', async () => {
   if (!latestComparisonState) return;

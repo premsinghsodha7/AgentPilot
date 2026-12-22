@@ -6,4 +6,5 @@ assert.match(report,/not a per-model or guaranteed peak/);
 assert.match(report,/Practice: unavailable/);
 assert.match(report,/Task: passed \(2 s\)/);
 assert.match(report,/1024 bytes \(1 sample\)/);
+assert.match(format({mode:'agent',results:[{model:'x',cases:[{name:'Review',passed:true,human_assisted:true,answer:'confirmed'}]}]}),/Review: passed \(human assisted\)/);
 console.log('Comparison report content checks passed.');
