@@ -3,6 +3,9 @@ import errno
 import io
 from contextlib import redirect_stderr
 import unittest
+import os
+import subprocess
+import tempfile
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 from zipfile import ZipFile
@@ -52,3 +55,36 @@ class LaunchTests(unittest.TestCase):
             info = archive.getinfo('AgentPilot.command')
             self.assertEqual(archive.read(info), (root / 'AgentPilot.command').read_bytes())
             self.assertTrue((info.external_attr >> 16) & 0o111)
+
+    def test_launcher_pins_and_installer_sequence_without_downloading(self):
+        root = Path(__file__).resolve().parents[1]
+        release = 'f739d5e5399ad04480d3e503b45323ba0a9623d5'
+        for path in ('docs/script.js', 'docs/workspace.js', 'docs/downloads/AgentPilot.command', 'docs/downloads/AgentPilot-Windows.cmd'):
+            self.assertIn(release, (root / path).read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp); bin_dir = tmp / 'bin'; bin_dir.mkdir(); log = tmp / 'calls'; home = tmp / 'agentpilot'
+            python = bin_dir / 'python3'
+            python.write_text('''#!/bin/bash
+if [ "$1" = "-c" ]; then exit 0; fi
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+ mkdir -p "$3/bin"
+ cat > "$3/bin/python" <<'END'
+#!/bin/bash
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+exit 0
+END
+ cat > "$3/bin/agentpilot-workbench" <<'END'
+#!/bin/bash
+printf 'workbench %s\\n' "$*" >> "$TEST_CALLS"
+END
+ chmod +x "$3/bin/python" "$3/bin/agentpilot-workbench"
+fi
+''')
+            python.chmod(0o755)
+            env = os.environ.copy(); env.update(PATH=f'{bin_dir}:/usr/bin:/bin', AGENTPILOT_HOME=str(home), AGENTPILOT_NO_OPEN='1', TEST_CALLS=str(log))
+            result = subprocess.run(['/bin/bash', str(root / 'docs/downloads/AgentPilot.command')], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = log.read_text(); self.assertIn(f'https://github.com/premsinghsodha7/AgentPilot/archive/{release}.zip', calls)
+            self.assertIn('playwright install --no-shell chromium', calls)
+            self.assertIn('workbench --website --no-open', calls)
+            self.assertEqual((home / 'companion-version').read_text().strip(), release)

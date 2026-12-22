@@ -31,6 +31,7 @@ from .vision import SnapshotSession
 from .checkout import Checkout
 from .speech import SpeechSession, SystemVoice
 from .benchmark import ModelComparison
+from .isolated_memory_probe import MemoryProbe
 from .local_mcp import LocalMCP
 
 WEB = Path(__file__).parent / "web"
@@ -489,6 +490,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.speech = SpeechSession(os.environ.get('AGENTPILOT_SPEECH_PYTHON'), os.environ.get('AGENTPILOT_SPEECH_MODEL'))
         self.voice = SystemVoice()
         self.comparison = ModelComparison()
+        self.memory_probe = MemoryProbe()
         self.local_mcp = LocalMCP(f'http://127.0.0.1:{self.server_port}')
         self.mode_lock = threading.Lock()
         self.auth_lock = threading.Lock()
@@ -501,6 +503,7 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.speech.cancel()
         self.voice.stop()
         self.comparison.cancel()
+        self.memory_probe.clear()
         self.local_mcp.disconnect()
         self.snapshots.clear()
         self.conversations.stop_all()
@@ -542,7 +545,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send(403, {"error": "Invalid host"}); return
         path = urlsplit(self.path).path
-        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/pixel-diff.js": ("pixel-diff.js", "text/javascript; charset=utf-8"), "/ocr-diff.js": ("ocr-diff.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
+        assets = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/window-capture.js": ("window-capture.js", "text/javascript; charset=utf-8"), "/pixel-diff.js": ("pixel-diff.js", "text/javascript; charset=utf-8"), "/ocr-diff.js": ("ocr-diff.js", "text/javascript; charset=utf-8"), "/comparison-report.js": ("comparison-report.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8"), "/vendor/marked.min.js": ("vendor/marked.min.js", "text/javascript; charset=utf-8"), "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8")}
         if path in assets:
             name, mime = assets[path]
             self.send(200, (WEB / name).read_bytes(), mime); return
@@ -588,6 +591,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, self.server.voice.snapshot()); return
         if path == "/api/comparison" and self.local_host() and self.authorized():
             self.send(200, self.server.comparison.snapshot()); return
+        if path == "/api/memory-probe" and self.local_host() and self.authorized():
+            self.send(200, self.server.memory_probe.snapshot()); return
         if path == "/api/mcp" and self.local_host() and self.authorized():
             self.send(200, self.server.local_mcp.snapshot()); return
         if path == "/api/catalog" and self.authorized():
@@ -619,7 +624,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             path = urlsplit(self.path).path
-            limit = 11 * 1024 * 1024 if path == '/api/speech/transcribe' and self.local_host() else (10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY)
+            limit = 11 * 1024 * 1024 if path in ('/api/speech/transcribe', '/api/snapshots/window/import') and self.local_host() else (10 * 1024 * 1024 if path == "/api/conversations/restore" else MAX_BODY)
             if not 0 < length <= limit:
                 raise ValueError("Invalid request size.")
             body = json.loads(self.rfile.read(length))
@@ -652,9 +657,24 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/snapshots/capture":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
                 self.server.snapshots.capture(body.get('slot'), body.get('consent'))
+            elif path == "/api/snapshots/window/prepare":
+                if not self.local_host(): raise ValueError('Window snapshots are available only on this computer.')
+                result.update(self.server.snapshots.prepare_window(body.get('slot'), body.get('consent')))
+            elif path == "/api/snapshots/window/import":
+                if not self.local_host(): raise ValueError('Window snapshots are available only on this computer.')
+                self.server.snapshots.import_window(body.get('id'), body.get('image'))
+            elif path == "/api/snapshots/native-windows/list":
+                if not self.local_host(): raise ValueError('Window selection is available only on this computer.')
+                result['windows'] = self.server.snapshots.list_native_windows(body.get('consent'))
+            elif path == "/api/snapshots/native-windows/clear":
+                if not self.local_host(): raise ValueError('Window selection is available only on this computer.')
+                self.server.snapshots.clear_native_windows()
+            elif path == "/api/snapshots/native-windows/capture":
+                if not self.local_host(): raise ValueError('Window selection is available only on this computer.')
+                self.server.snapshots.capture_native_window(body.get('id'), body.get('slot'), body.get('consent'))
             elif path == "/api/snapshots/ask":
                 if not self.local_host(): raise ValueError('Snapshot analysis is available only on this computer.')
-                self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'))
+                self.server.snapshots.ask(body.get('model'), body.get('question'), body.get('mode'), body.get('consent'))
             elif path == "/api/snapshots/ocr":
                 if not self.local_host(): raise ValueError('OCR is available only on this computer.')
                 self.server.snapshots.recognize(body.get('slot'), body.get('consent'))
@@ -684,10 +704,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.voice.stop()
             elif path == '/api/comparison/start':
                 if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
-                self.server.comparison.start(body.get('models'), body.get('consent'))
+                self.server.comparison.start(body.get('models'), body.get('consent'), body.get('mode', 'text'))
             elif path == '/api/comparison/cancel':
                 if not self.local_host(): raise ValueError('Comparison is available only on this computer.')
                 self.server.comparison.cancel()
+            elif path == '/api/comparison/review':
+                if not self.local_host(): raise ValueError('Comparison review is available only on this computer.')
+                self.server.comparison.resolve_review(body.get('id'), body.get('choice'))
+            elif path == '/api/memory-probe/start':
+                if not self.local_host(): raise ValueError('Memory probes are available only on this computer.')
+                self.server.memory_probe.start(body.get('model'), body.get('consent'))
+            elif path == '/api/memory-probe/clear':
+                if not self.local_host(): raise ValueError('Memory probes are available only on this computer.')
+                self.server.memory_probe.clear()
             elif path == '/api/mcp/connect':
                 if not self.local_host(): raise ValueError('MCP connections are available only on this computer.')
                 self.server.local_mcp.connect(body.get('endpoint'), body.get('consent'))
@@ -770,6 +799,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.speech.cancel()
                 self.server.voice.stop()
                 self.server.comparison.cancel()
+                self.server.memory_probe.clear()
                 self.server.local_mcp.disconnect()
                 if self.server.mobile_origin: self.server.mobile_token = secrets.token_urlsafe(32)
                 self.server.token = secrets.token_urlsafe(32)

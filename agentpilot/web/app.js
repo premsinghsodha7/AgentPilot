@@ -878,11 +878,11 @@ async function models() {
     $('model-options').replaceChildren(...data.models.map(model => {
       const option = document.createElement('option'); option.value = model.name; return option;
     }));
-    for (const id of ['comparisonA', 'comparisonB']) {
+    for (const id of ['comparisonA', 'comparisonB', 'memoryProbeModel']) {
       const select = $(id), previousValue = select.value;
       const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a model';
-      select.replaceChildren(placeholder, ...data.models.map(model => { const option = document.createElement('option'); option.value = model.name; option.textContent = model.name; return option; }));
-      if (data.models.some(model => model.name === previousValue)) select.value = previousValue;
+      select.replaceChildren(placeholder, ...data.models.map(model => { const option = document.createElement('option'); option.value = model.name; option.disabled = id === 'memoryProbeModel' && !/^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/.test(model.name); option.textContent = model.name + (option.disabled ? ' · unsupported by isolated probe' : ''); return option; }));
+      if ([...select.options].some(option => option.value === previousValue && !option.disabled)) select.value = previousValue;
     }
     $('modelList').replaceChildren(...data.models.map(model => {
       const chip = document.createElement('div'); chip.className = 'model-chip';
@@ -911,17 +911,68 @@ $('getStartedDownload').addEventListener('click', async () => {
 $('getStartedStop').addEventListener('click', async () => {
   try { await api('/api/download/cancel', {}); } catch (err) { $('getStartedStatus').textContent = err.message; }
 });
-let comparisonTimer = null;
+let memoryProbeTimer = null, memoryProbeEpoch = 0;
+function invalidateMemoryProbeView() {
+  memoryProbeEpoch++; clearTimeout(memoryProbeTimer); memoryProbeTimer = null;
+  $('memoryProbeResult').hidden = true; $('memoryProbeResult').textContent = '';
+  $('memoryProbeConsent').checked = false;
+}
+async function pollMemoryProbe() {
+  const epoch = memoryProbeEpoch;
+  try {
+    const state = await api('/api/memory-probe');
+    if (epoch !== memoryProbeEpoch) return;
+    const busy = ['running', 'discarding'].includes(state.status);
+    $('memoryProbeStatus').textContent = state.message;
+    $('memoryProbeStart').disabled = busy;
+    const output = $('memoryProbeResult'); output.hidden = !state.result;
+    if (state.result) {
+      const result = state.result, observation = result.observation || {};
+      const bytes = observation.inference_sampled_tree_footprint_bytes;
+      const sampled = typeof bytes === 'number' ? `${(bytes / 1024 ** 2).toFixed(1)} MiB` : 'unavailable';
+      const count = Number.isInteger(observation.inference_samples) ? observation.inference_samples : 0;
+      output.textContent = `Model: ${result.model}\nSynthetic responses: ${result.matched_expected ? 'all exact matches' : 'at least one different response'} (${result.inference_runs || 1} requests, ${result.elapsed_seconds} s total)\nHighest sampled process-tree footprint during inference: ${sampled}\nComplete samples during inference: ${count}${count > 0 && count < 9 ? ' · limited sampling' : ''}\n${observation.error || 'Includes runtime overhead; this is not a guaranteed per-model, total RAM, or GPU peak.'}`;
+    } else output.textContent = '';
+    clearTimeout(memoryProbeTimer); if (busy) memoryProbeTimer = setTimeout(pollMemoryProbe, 1000);
+  } catch (err) { if (epoch === memoryProbeEpoch) $('memoryProbeStatus').textContent = err.message; }
+}
+$('memoryProbePanel').addEventListener('toggle', () => { if ($('memoryProbePanel').open) pollMemoryProbe(); });
+$('memoryProbeStart').addEventListener('click', async () => {
+  if (!$('memoryProbeConsent').checked) { $('memoryProbeStatus').textContent = 'Confirm the isolated memory probe first.'; return; }
+  $('memoryProbeStart').disabled = true;
+  try { await api('/api/memory-probe/start', {model: $('memoryProbeModel').value, consent: true}); invalidateMemoryProbeView(); await pollMemoryProbe(); }
+  catch (err) { $('memoryProbeStart').disabled = false; $('memoryProbeStatus').textContent = err.message; }
+});
+$('memoryProbeClear').addEventListener('click', async () => {
+  invalidateMemoryProbeView();
+  try { await api('/api/memory-probe/clear', {}); await pollMemoryProbe(); }
+  catch (err) { $('memoryProbeStatus').textContent = err.message; }
+});
+let comparisonTimer = null, latestComparisonState = null, comparisonReviewId = null;
 async function pollComparison() {
   try {
-    const state = await api('/api/comparison'); const busy = ['running', 'cancelling'].includes(state.status);
+    const state = await api('/api/comparison'); const busy = ['running', 'review', 'cancelling'].includes(state.status);
+    comparisonReviewId = state.status === 'review' && state.review ? state.review.id : null;
+    $('comparisonReview').hidden = !comparisonReviewId;
+    $('comparisonReviewText').textContent = comparisonReviewId ? `Practice evidence: ${state.review.details}\nCurrent status: ${state.review.status}\nPrevious: ${state.review.previous}\nProposed: ${state.review.proposed}\nChoose which decision to use. This affects only the synthetic practice page.` : '';
+    latestComparisonState = state.status === 'finished' && state.results.length ? state : null;
+    $('comparisonCopy').disabled = !latestComparisonState;
+    $('comparisonReportPreview').hidden = !latestComparisonState;
+    $('comparisonReportText').textContent = latestComparisonState ? AgentPilotComparisonReport.format(latestComparisonState) : '';
     $('comparisonStatus').textContent = state.message; $('comparisonStart').disabled = busy; $('comparisonStop').hidden = !busy; $('comparisonStop').disabled = state.status === 'cancelling';
+    $('comparisonProgress').hidden = !busy && state.status !== 'finished';
+    $('comparisonProgress').max = state.total || 6; $('comparisonProgress').value = state.completed || 0;
     $('comparisonResults').replaceChildren(...state.results.map(result => {
       const article = document.createElement('article'), heading = document.createElement('strong'), detail = document.createElement('p'), list = document.createElement('ul');
       heading.textContent = result.model;
       const allocation = typeof result.ollama_loaded_bytes === 'number' ? `${(result.ollama_loaded_bytes / 1024 ** 3).toFixed(2)} GiB` : 'unavailable';
-      detail.textContent = `${result.cases.filter(item => item.passed).length}/${result.cases.length} exact matches · Ollama-reported loaded allocation: ${allocation} · Peak RAM: not measured`;
-      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); li.textContent = `${item.name}: ${item.passed ? 'match' : 'no match'} · ${item.seconds} s · ${item.answer}`; return li; }));
+      const count = result.rss_samples || 0;
+      const rss = typeof result.sampled_ollama_rss_bytes === 'number' ? `${(result.sampled_ollama_rss_bytes / 1024 ** 3).toFixed(2)} GiB (${count} ${count === 1 ? 'sample' : 'samples'}${count < 3 ? '; limited sampling' : ''})` : 'unavailable';
+      const metric = state.mode === 'agent' ? 'fixture tasks completed' : 'exact matches';
+      const scored = result.cases.filter(item => item.passed !== null && !item.human_assisted && !item.review_requested);
+      const score = scored.length ? `${scored.filter(item => item.passed === true).length}/${scored.length} unassisted ${metric}` : 'No unassisted scored results';
+      detail.textContent = `${score}${scored.length < result.cases.length ? ' · review-requested and unavailable results excluded' : ''} · Ollama-reported loaded allocation: ${allocation} · Sampled peak Ollama process-tree RSS: ${rss}`;
+      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); const outcome = item.passed === null ? 'unavailable' : item.passed ? (state.mode === 'agent' ? 'completed' : 'match') : (state.mode === 'agent' ? 'not completed' : 'no match'); li.textContent = `${item.name}: ${outcome}${item.human_assisted ? ' · human assisted' : item.review_requested ? ' · review requested' : ''}${typeof item.seconds === 'number' ? ` · ${item.seconds} s${item.review_requested || item.human_assisted ? ' including review time' : ''}` : ''} · ${item.answer}`; return li; }));
       article.append(heading, detail, list); return article;
     }));
     clearTimeout(comparisonTimer); if (busy) comparisonTimer = setTimeout(pollComparison, 1500);
@@ -930,11 +981,24 @@ async function pollComparison() {
 $('comparisonPanel').addEventListener('toggle', () => { if ($('comparisonPanel').open) pollComparison(); });
 $('comparisonStart').addEventListener('click', async () => {
   if (!$('comparisonConsent').checked) { $('comparisonStatus').textContent = 'Confirm the synthetic comparison first.'; return; }
-  try { await api('/api/comparison/start', {models: [$('comparisonA').value, $('comparisonB').value], consent: true}); await pollComparison(); }
+  latestComparisonState = null; $('comparisonCopy').disabled = true;
+  $('comparisonReportPreview').hidden = true; $('comparisonReportText').textContent = ''; $('comparisonCopyStatus').textContent = 'Reports contain model names, results and memory observations. Review before sharing.';
+  try { await api('/api/comparison/start', {models: [$('comparisonA').value, $('comparisonB').value], mode: $('comparisonMode').value, consent: true}); await pollComparison(); }
   catch (err) { $('comparisonStatus').textContent = err.message; }
 });
 $('comparisonStop').addEventListener('click', async () => {
   try { await api('/api/comparison/cancel', {}); await pollComparison(); } catch (err) { $('comparisonStatus').textContent = err.message; }
+});
+for (const [id, choice] of [['comparisonKeep', 'keep'], ['comparisonChange', 'change']]) $(id).addEventListener('click', async () => {
+  if (!comparisonReviewId) return;
+  const reviewId = comparisonReviewId; comparisonReviewId = null; $('comparisonReview').hidden = true;
+  try { await api('/api/comparison/review', {id: reviewId, choice}); await pollComparison(); }
+  catch (err) { $('comparisonStatus').textContent = err.message; await pollComparison(); }
+});
+$('comparisonCopy').addEventListener('click', async () => {
+  if (!latestComparisonState) return;
+  try { await navigator.clipboard.writeText(AgentPilotComparisonReport.format(latestComparisonState)); $('comparisonCopyStatus').textContent = 'Comparison copied. Review it before sharing.'; }
+  catch (_) { $('comparisonReportPreview').open = true; $('comparisonCopyStatus').textContent = 'Copy unavailable in this browser. Select the report text below to copy it.'; }
 });
 async function pollModels(generation) {
   if (generation !== pollGeneration) return;
@@ -1189,20 +1253,53 @@ $('taskResume').addEventListener('click', async () => {
   catch (err) { $('taskError').textContent = err.message; }
 });
 let snapshotCaptureTimer = null, snapshotPollTimer = null, snapshotUiEpoch = 0, pixelDiffEpoch = 0, ocrUiEpoch = 0, ocrKey = '', currentOcr = null;
+let windowCaptureEpoch = 0, windowCaptureStream = null;
+let nativeListEpoch = 0, nativeListTimer = null, nativeCapturePending = false;
 let pixelDiffBefore = null, pixelDiffAfter = null, ocrReadings = {};
+function clearNativeWindowList(resetConsent = true) {
+  nativeListEpoch++; clearTimeout(nativeListTimer); nativeListTimer = null;
+  const option = document.createElement('option'); option.value = ''; option.textContent = 'List windows first'; $('nativeWindow').replaceChildren(option);
+  $('nativeCapture').disabled = true; $('nativeCaptureConsent').checked = false;
+  if (resetConsent) $('nativeListConsent').checked = false;
+}
+let renderedSnapshotAnswer = '';
 function discardSnapshotView() {
+  clearNativeWindowList(); nativeCapturePending = false; $('nativeWindowStatus').textContent = 'Window titles are listed only after consent.';
+  windowCaptureEpoch++;
+  if (windowCaptureStream) windowCaptureStream.getTracks().forEach(track => track.stop());
+  windowCaptureStream = null; $('windowCaptureConsent').checked = false; $('captureWindow').disabled = false;
   snapshotUiEpoch++; pixelDiffEpoch++; ocrUiEpoch++; ocrKey = ''; currentOcr = null; clearTimeout(snapshotCaptureTimer); snapshotCaptureTimer = null; clearTimeout(snapshotPollTimer);
   pixelDiffBefore = null; pixelDiffAfter = null; ocrReadings = {};
   for (const slot of ['before', 'after']) { $(`${slot}Preview`).hidden = true; $(`${slot}Image`).removeAttribute('src'); }
   $('pixelDiffCanvas').hidden = true; $('pixelDiffCanvas').width = 0; $('pixelDiffCanvas').height = 0;
   $('compareSnapshotPixels').disabled = true; $('pixelDiffStatus').textContent = 'Compare two same-size snapshots in this browser. This cannot verify task success.';
-  $('snapshotAnswer').hidden = true; $('snapshotAnswer').textContent = '';
+  $('snapshotAnswer').hidden = true; $('snapshotAnswer').replaceChildren(); renderedSnapshotAnswer = '';
   $('ocrCanvas').hidden = true; $('ocrCanvas').width = 0; $('ocrCanvas').height = 0;
   $('ocrText').hidden = true; $('ocrText').textContent = ''; $('ocrAttach').hidden = true; $('ocrConsent').checked = false; $('ocrFilter').value = '';
   $('ocrStatus').textContent = 'Choose a captured snapshot.';
   $('ocrCompare').disabled = true; $('ocrCompareResult').hidden = true; $('ocrCompareResult').textContent = '';
   $('ocrCompareStatus').textContent = 'Run OCR separately on both snapshots to compare recognized words.';
   if (attachedContext?.name === 'Untrusted OCR text from a local snapshot') clearContext();
+}
+async function readOneWindowFrame(stream) {
+  const video = document.createElement('video'); let timer;
+  windowCaptureStream = stream;
+  try {
+    await new Promise((resolve, reject) => {
+      const done = (error) => { clearTimeout(timer); video.onloadeddata = null; video.onerror = null; error ? reject(error) : resolve(); };
+      timer = setTimeout(() => done(new Error('Window did not produce a frame.')), 10000);
+      video.onloadeddata = () => done(); video.onerror = () => done(new Error('Unable to read the selected window.'));
+      video.muted = true; video.playsInline = true; video.srcObject = stream; video.play().catch(() => done(new Error('Unable to read the selected window.')));
+    });
+    if (!video.videoWidth || !video.videoHeight) throw new Error('The selected window has no visible frame.');
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(video.videoWidth * scale)); canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  } finally {
+    clearTimeout(timer); video.pause(); video.srcObject = null;
+    if (windowCaptureStream === stream) windowCaptureStream = null;
+  }
 }
 async function renderOcr(result, images) {
   const epoch = ++ocrUiEpoch, canvas = $('ocrCanvas'); canvas.hidden = true; canvas.width = 0; canvas.height = 0;
@@ -1242,8 +1339,12 @@ function renderSnapshots(state) {
     if (state.ocr && state.images?.[state.ocr.slot]) ocrReadings[state.ocr.slot] = state.ocr;
     renderOcr(state.ocr, state.images);
   }
-  $('ocrStart').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
-  $('ocrCompare').disabled = !ocrReadings.before || !ocrReadings.after || ['ocr', 'thinking', 'capturing'].includes(state.status);
+  $('ocrStart').disabled = ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status) || snapshotCaptureTimer !== null;
+  $('ocrCompare').disabled = !ocrReadings.before || !ocrReadings.after || ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status);
+  if (nativeCapturePending) {
+    $('nativeWindowStatus').textContent = state.message;
+    if (state.status !== 'window-capturing') nativeCapturePending = false;
+  }
   if (state.status === 'ocr') $('ocrStatus').textContent = 'Recognizing text locally with Tesseract…';
   else if (state.status === 'error' && !state.ocr) $('ocrStatus').textContent = state.message;
   for (const slot of ['before', 'after']) {
@@ -1253,8 +1354,11 @@ function renderSnapshots(state) {
     else $(`${slot}Image`).removeAttribute('src');
   }
   $('snapshotAnswer').hidden = !state.answer;
-  $('snapshotAnswer').textContent = state.answer || '';
-  $('askSnapshot').disabled = ['ocr', 'thinking', 'capturing'].includes(state.status) || snapshotCaptureTimer !== null;
+  if ((state.answer || '') !== renderedSnapshotAnswer) {
+    renderedSnapshotAnswer = state.answer || '';
+    $('snapshotAnswer').replaceChildren(...(renderedSnapshotAnswer ? [renderMarkdown(renderedSnapshotAnswer)] : []));
+  }
+  $('askSnapshot').disabled = ['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status) || snapshotCaptureTimer !== null;
 }
 $('compareSnapshotPixels').addEventListener('click', async () => {
   const epoch = ++pixelDiffEpoch, before = pixelDiffBefore, after = pixelDiffAfter;
@@ -1283,7 +1387,7 @@ async function refreshSnapshots() {
   const epoch = snapshotUiEpoch;
   try {
     const state = await api('/api/snapshots'); if (epoch !== snapshotUiEpoch) return; renderSnapshots(state);
-    if (['ocr', 'thinking', 'capturing'].includes(state.status)) snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
+    if (['ocr', 'thinking', 'capturing', 'window-capturing'].includes(state.status)) snapshotPollTimer = setTimeout(refreshSnapshots, 1500);
   } catch (err) { $('snapshotStatus').textContent = err.message; }
 }
 function scheduleSnapshot(slot) {
@@ -1308,11 +1412,54 @@ $('clearSnapshots').addEventListener('click', async () => {
 $('askSnapshot').addEventListener('click', async () => {
   if (!$('snapshotConsent').checked) { $('snapshotStatus').textContent = 'Confirm the snapshot consent first.'; return; }
   snapshotUiEpoch++; clearTimeout(snapshotPollTimer);
-  try { await api('/api/snapshots/ask', {model: $('snapshotModel').value, question: $('snapshotQuestion').value, mode: $('snapshotMode').value}); await refreshSnapshots(); }
+  try { await api('/api/snapshots/ask', {model: $('snapshotModel').value, question: $('snapshotQuestion').value, mode: $('snapshotMode').value, consent: true}); await refreshSnapshots(); }
   catch (err) { $('snapshotStatus').textContent = err.message; }
 });
 $('snapshotWorkspace').addEventListener('toggle', () => { if ($('snapshotWorkspace').open) refreshSnapshots(); });
 window.addEventListener('pagehide', discardSnapshotView);
+$('nativeList').addEventListener('click', async () => {
+  if (!$('nativeListConsent').checked) { $('nativeWindowStatus').textContent = 'Confirm window-title access first.'; return; }
+  clearNativeWindowList(false); const epoch = nativeListEpoch; $('nativeList').disabled = true;
+  try {
+    const result = await api('/api/snapshots/native-windows/list', {consent: true});
+    if (epoch !== nativeListEpoch || !$('nativeListConsent').checked) return;
+    const options = result.windows.map(item => { const option = document.createElement('option'); option.value = item.id; option.textContent = `${item.owner} · ${item.title} (${item.width} × ${item.height})`; return option; });
+    if (options.length) { const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a window'; $('nativeWindow').replaceChildren(placeholder, ...options); }
+    $('nativeWindowStatus').textContent = options.length ? `${options.length} windows listed. Select one and approve capture; the list expires in one minute.` : 'No eligible visible windows found.';
+    nativeListTimer = setTimeout(() => { if (epoch === nativeListEpoch) { clearNativeWindowList(); $('nativeWindowStatus').textContent = 'Window list expired. List windows again.'; } }, 60000);
+  } catch (err) { if (epoch === nativeListEpoch) $('nativeWindowStatus').textContent = err.message; }
+  finally { $('nativeList').disabled = false; }
+});
+$('nativeListConsent').addEventListener('change', () => { if (!$('nativeListConsent').checked) { clearNativeWindowList(); $('nativeWindowStatus').textContent = 'Clearing the window list…'; api('/api/snapshots/native-windows/clear', {}).then(() => { $('nativeWindowStatus').textContent = 'Window list cleared.'; }).catch(() => { $('nativeWindowStatus').textContent = 'Local list cleared. The companion list expires within one minute.'; }); } });
+for (const id of ['nativeWindow', 'nativeSlot']) $(id).addEventListener('change', () => { $('nativeCaptureConsent').checked = false; $('nativeCapture').disabled = !$('nativeWindow').value; });
+$('nativeCapture').addEventListener('click', async () => {
+  if (!$('nativeCaptureConsent').checked || !$('nativeWindow').value) { $('nativeWindowStatus').textContent = 'Select a window and approve its capture first.'; return; }
+  const id = $('nativeWindow').value, slot = $('nativeSlot').value, epoch = nativeListEpoch; $('nativeCapture').disabled = true;
+  try {
+    await api('/api/snapshots/native-windows/capture', {id, slot, consent: true});
+    if (epoch !== nativeListEpoch) return;
+    clearNativeWindowList(); nativeCapturePending = true; snapshotUiEpoch++; clearTimeout(snapshotPollTimer); await refreshSnapshots();
+  } catch (err) { if (epoch === nativeListEpoch) { $('nativeWindowStatus').textContent = err.message; $('nativeCapture').disabled = false; } }
+});
+$('captureWindow').addEventListener('click', async () => {
+  if (!$('windowCaptureConsent').checked) { $('windowCaptureStatus').textContent = 'Confirm that you want to select a window first.'; return; }
+  const epoch = ++windowCaptureEpoch, slot = $('windowCaptureSlot').value;
+  $('captureWindow').disabled = true; $('windowCaptureStatus').textContent = 'Choose one window in your browser. Sharing stops after one frame.';
+  try {
+    const current = () => epoch === windowCaptureEpoch && $('windowCaptureConsent').checked && $('windowCaptureSlot').value === slot;
+    const image = await AgentPilotWindowCapture.capture(navigator.mediaDevices, readOneWindowFrame, current);
+    if (!current()) return;
+    const plan = await api('/api/snapshots/window/prepare', {slot, consent: true});
+    if (!current()) return;
+    await api('/api/snapshots/window/import', {id: plan.id, image});
+    if (!current()) return;
+    $('windowCaptureStatus').textContent = 'Window snapshot saved. Review the entire preview before using OCR or a model.';
+    await refreshSnapshots();
+  } catch (err) {
+    if (epoch === windowCaptureEpoch) $('windowCaptureStatus').textContent = err.name === 'InvalidStateError' ? 'Window selection needs a focused tab and a direct click; the browser denied this request.' : err.name === 'NotAllowedError' ? 'Window selection was cancelled or permission was denied.' : err.message || 'Window capture was cancelled.';
+  }
+  finally { if (epoch === windowCaptureEpoch) $('captureWindow').disabled = false; }
+});
 $('ocrStart').addEventListener('click', async () => {
   if (!$('ocrConsent').checked) { $('ocrStatus').textContent = 'Confirm local OCR on this snapshot first.'; return; }
   delete ocrReadings[$('ocrSlot').value]; ocrKey = ''; currentOcr = null; renderOcr(null, {});
@@ -1478,6 +1625,7 @@ $('revokeMobileCode').addEventListener('click', async () => {
 function showPairing(message = '') {
   discardLocalSpeech();
   discardSnapshotView();
+  invalidateMemoryProbeView();
   pollGeneration++;
   $('workbenchHeader').hidden = true; $('workbenchMain').hidden = true; $('pairing').hidden = false; document.body.classList.remove('connected');
   $('pairStatus').textContent = message;
