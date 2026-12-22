@@ -969,10 +969,10 @@ async function pollComparison() {
       const count = result.rss_samples || 0;
       const rss = typeof result.sampled_ollama_rss_bytes === 'number' ? `${(result.sampled_ollama_rss_bytes / 1024 ** 3).toFixed(2)} GiB (${count} ${count === 1 ? 'sample' : 'samples'}${count < 3 ? '; limited sampling' : ''})` : 'unavailable';
       const metric = state.mode === 'agent' ? 'fixture tasks completed' : 'exact matches';
-      const scored = result.cases.filter(item => item.passed !== null && !item.human_assisted);
+      const scored = result.cases.filter(item => item.passed !== null && !item.human_assisted && !item.review_requested);
       const score = scored.length ? `${scored.filter(item => item.passed === true).length}/${scored.length} unassisted ${metric}` : 'No unassisted scored results';
-      detail.textContent = `${score}${scored.length < result.cases.length ? ' · assisted and unavailable results excluded' : ''} · Ollama-reported loaded allocation: ${allocation} · Sampled peak Ollama process-tree RSS: ${rss}`;
-      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); const outcome = item.passed === null ? 'unavailable' : item.passed ? (state.mode === 'agent' ? 'completed' : 'match') : (state.mode === 'agent' ? 'not completed' : 'no match'); li.textContent = `${item.name}: ${outcome}${item.human_assisted ? ' · human assisted' : ''}${typeof item.seconds === 'number' ? ` · ${item.seconds} s` : ''} · ${item.answer}`; return li; }));
+      detail.textContent = `${score}${scored.length < result.cases.length ? ' · review-requested and unavailable results excluded' : ''} · Ollama-reported loaded allocation: ${allocation} · Sampled peak Ollama process-tree RSS: ${rss}`;
+      list.replaceChildren(...result.cases.map(item => { const li = document.createElement('li'); const outcome = item.passed === null ? 'unavailable' : item.passed ? (state.mode === 'agent' ? 'completed' : 'match') : (state.mode === 'agent' ? 'not completed' : 'no match'); li.textContent = `${item.name}: ${outcome}${item.human_assisted ? ' · human assisted' : item.review_requested ? ' · review requested' : ''}${typeof item.seconds === 'number' ? ` · ${item.seconds} s${item.review_requested || item.human_assisted ? ' including review time' : ''}` : ''} · ${item.answer}`; return li; }));
       article.append(heading, detail, list); return article;
     }));
     clearTimeout(comparisonTimer); if (busy) comparisonTimer = setTimeout(pollComparison, 1500);

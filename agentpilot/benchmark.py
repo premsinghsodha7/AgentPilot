@@ -107,7 +107,7 @@ class ModelComparison:
                             explanation += f" · Review reversal: {task['review_request']['previous']} → {task['review_request']['proposed']}"
                         if task.get('trace'): explanation += ' · ' + ' → '.join(task['trace'])
                         if task.get('final'): explanation += ' · Final state: ' + task['final']
-                        cases.append({'name': task['name'], 'answer': explanation, 'passed': task['passed'], 'seconds': task['seconds'], 'human_assisted': bool(task.get('human_assisted'))})
+                        cases.append({'name': task['name'], 'answer': explanation, 'passed': task['passed'], 'seconds': task['seconds'], 'human_assisted': bool(task.get('human_assisted')), 'review_requested': bool(task.get('review_request'))})
                         with self.lock:
                             if not self.cancelled and self.generation == generation: self.completed += 1
                 sampler.stop(); peak, samples = sampler.peak, sampler.samples; sampler = None
