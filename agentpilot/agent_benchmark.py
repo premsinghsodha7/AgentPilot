@@ -79,7 +79,9 @@ def run_agent_task(model, cancelled=lambda: False, proposer=propose, task_id='re
     from playwright.sync_api import sync_playwright
     started = time.perf_counter(); history = []; error = None; rechecks = 0; review_request = None; guidance = ''; human_assisted = False
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
+        # Guided setup installs Chromium with --no-shell, so use the full
+        # browser's headless mode rather than the separate headless shell.
+        browser = playwright.chromium.launch(channel='chromium', headless=True)
         context = browser.new_context(viewport={'width': 1280, 'height': 800}, accept_downloads=False, service_workers='block')
         context.route('**/*', lambda route: route.abort())
         page = context.new_page()

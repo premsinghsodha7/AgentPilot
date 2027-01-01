@@ -1,6 +1,7 @@
 """Runs only when Playwright and its existing Chromium are already installed."""
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from agentpilot.agent_benchmark import run_agent_task
 
@@ -10,6 +11,18 @@ try:
         CHROMIUM_AVAILABLE = Path(p.chromium.executable_path).is_file()
 except Exception:
     CHROMIUM_AVAILABLE = False
+
+
+class BrowserLaunchTests(unittest.TestCase):
+    def test_practice_runner_uses_the_no_shell_install(self):
+        browser = MagicMock()
+        browser.chromium.launch.side_effect = RuntimeError('stop after launch')
+        manager = MagicMock()
+        manager.__enter__.return_value = browser
+        with patch('playwright.sync_api.sync_playwright', return_value=manager):
+            with self.assertRaisesRegex(RuntimeError, 'stop after launch'):
+                run_agent_task('fixture')
+        browser.chromium.launch.assert_called_once_with(channel='chromium', headless=True)
 
 
 @unittest.skipUnless(CHROMIUM_AVAILABLE, 'Installed Playwright Chromium is required')
