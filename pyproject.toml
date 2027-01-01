@@ -17,6 +17,7 @@ speech = ["faster-whisper>=1.2.1,<2", "av>=11,<19"]
 [project.scripts]
 agentpilot = "agentpilot.cli:main"
 agentpilot-workbench = "agentpilot.workbench:main"
+agentpilot-setup = "agentpilot.setup:main"
 
 [tool.setuptools.packages.find]
 include = ["agentpilot*"]

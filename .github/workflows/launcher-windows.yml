@@ -17,13 +17,22 @@ jobs:
           python-version: '3.12'
       - name: Install and restart the companion
         shell: pwsh
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           $env:AGENTPILOT_HOME = Join-Path $env:RUNNER_TEMP 'agentpilot-launch-check'
           $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'agentpilot-browser-check'
           $env:AGENTPILOT_PORT = '18765'
           $env:AGENTPILOT_NO_OPEN = '1'
-          $launcher = Join-Path $env:GITHUB_WORKSPACE 'docs\downloads\AgentPilot-Windows.cmd'
+          if ($env:CANDIDATE_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate SHA.' }
+          $sourceLauncher = Join-Path $env:GITHUB_WORKSPACE 'docs\downloads\AgentPilot-Windows.cmd'
+          $launcher = Join-Path $env:RUNNER_TEMP 'AgentPilot-candidate.cmd'
+          $original = Get-Content -LiteralPath $sourceLauncher -Raw
+          $pattern = '(?m)^set "AP_RELEASE=[0-9a-f]{40}"\r?$'
+          if ([regex]::Matches($original, $pattern).Count -ne 1) { throw 'Expected exactly one launcher release pin.' }
+          $candidate = [regex]::Replace($original, $pattern, ('set "AP_RELEASE=' + $env:CANDIDATE_SHA + '"'))
+          Set-Content -LiteralPath $launcher -Value $candidate -NoNewline -Encoding Ascii
           function Test-Start([string] $name) {
             $out = Join-Path $env:RUNNER_TEMP "$name.out"
             $err = Join-Path $env:RUNNER_TEMP "$name.err"

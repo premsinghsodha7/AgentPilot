@@ -1,0 +1,12 @@
+const assert = require('node:assert/strict');
+const {format} = require('../agentpilot/web/comparison-report.js');
+const report = format({mode:'agent',results:[{model:'local:test',ollama_loaded_bytes:null,sampled_ollama_rss_bytes:1024,rss_samples:1,cases:[{name:'Practice',passed:null,seconds:null,answer:'Unavailable'},{name:'Task',passed:true,seconds:2,answer:'2 steps'}]}]});
+assert.match(report,/isolated practice tasks/);
+assert.match(report,/not a per-model or guaranteed peak/);
+assert.match(report,/Practice: unavailable/);
+assert.match(report,/Task: passed \(2 s\)/);
+assert.match(report,/1024 bytes \(1 sample\)/);
+assert.match(format({mode:'agent',results:[{model:'x',cases:[{name:'Review',passed:true,human_assisted:true,answer:'confirmed'}]}]}),/Review: passed \(human assisted\)/);
+assert.match(format({mode:'agent',results:[{model:'x',cases:[{name:'Review',passed:true,human_assisted:true,seconds:20,answer:'confirmed'}]}]}),/20 s, including review time/);
+assert.match(format({mode:'agent',results:[{model:'x',cases:[{name:'Review',passed:false,review_requested:true,seconds:300,answer:'timed out'}]}]}),/review requested.*300 s, including review time/);
+console.log('Comparison report content checks passed.');
