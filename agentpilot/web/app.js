@@ -948,13 +948,17 @@ $('memoryProbeClear').addEventListener('click', async () => {
   try { await api('/api/memory-probe/clear', {}); await pollMemoryProbe(); }
   catch (err) { $('memoryProbeStatus').textContent = err.message; }
 });
-let comparisonTimer = null, latestComparisonState = null, comparisonReviewId = null;
+let comparisonTimer = null, latestComparisonState = null, comparisonReviewId = null, comparisonReviewSubmitting = false, comparisonPollEpoch = 0;
 async function pollComparison() {
   try {
+    const epoch = comparisonPollEpoch;
     const state = await api('/api/comparison'); const busy = ['running', 'review', 'cancelling'].includes(state.status);
-    comparisonReviewId = state.status === 'review' && state.review ? state.review.id : null;
+    if (epoch !== comparisonPollEpoch) return;
+    comparisonReviewId = !comparisonReviewSubmitting && state.status === 'review' && state.review ? state.review.id : null;
     $('comparisonReview').hidden = !comparisonReviewId;
     $('comparisonReviewText').textContent = comparisonReviewId ? `Practice evidence: ${state.review.details}\nCurrent status: ${state.review.status}\nPrevious: ${state.review.previous}\nProposed: ${state.review.proposed}\nChoose which decision to use. This affects only the synthetic practice page.` : '';
+    $('comparisonKeep').textContent = comparisonReviewId ? `Keep ${state.review.previous} and confirm` : 'Keep previous and confirm';
+    $('comparisonChange').textContent = comparisonReviewId ? `Approve change to ${state.review.proposed}` : 'Approve proposed change';
     latestComparisonState = state.status === 'finished' && state.results.length ? state : null;
     $('comparisonCopy').disabled = !latestComparisonState;
     $('comparisonReportPreview').hidden = !latestComparisonState;
@@ -991,9 +995,10 @@ $('comparisonStop').addEventListener('click', async () => {
 });
 for (const [id, choice] of [['comparisonKeep', 'keep'], ['comparisonChange', 'change']]) $(id).addEventListener('click', async () => {
   if (!comparisonReviewId) return;
-  const reviewId = comparisonReviewId; comparisonReviewId = null; $('comparisonReview').hidden = true;
-  try { await api('/api/comparison/review', {id: reviewId, choice}); await pollComparison(); }
-  catch (err) { $('comparisonStatus').textContent = err.message; await pollComparison(); }
+  const reviewId = comparisonReviewId; comparisonReviewId = null; comparisonReviewSubmitting = true; comparisonPollEpoch++; $('comparisonReview').hidden = true;
+  try { await api('/api/comparison/review', {id: reviewId, choice}); }
+  catch (err) { $('comparisonStatus').textContent = err.message; }
+  finally { comparisonReviewSubmitting = false; await pollComparison(); }
 });
 $('comparisonCopy').addEventListener('click', async () => {
   if (!latestComparisonState) return;
