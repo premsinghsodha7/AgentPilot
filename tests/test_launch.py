@@ -58,7 +58,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_launcher_pins_and_installer_sequence_without_downloading(self):
         root = Path(__file__).resolve().parents[1]
-        release = 'f739d5e5399ad04480d3e503b45323ba0a9623d5'
+        release = '802cac129ab6e22b77dab3fea53a585602735b1b'
         for path in ('docs/script.js', 'docs/workspace.js', 'docs/downloads/AgentPilot.command', 'docs/downloads/AgentPilot-Windows.cmd'):
             self.assertIn(release, (root / path).read_text())
         with tempfile.TemporaryDirectory() as tmp:
