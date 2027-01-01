@@ -1,5 +1,7 @@
 """Runs only when Playwright and its existing Chromium are already installed."""
 import unittest
+import sys
+import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +21,10 @@ class BrowserLaunchTests(unittest.TestCase):
         browser.chromium.launch.side_effect = RuntimeError('stop after launch')
         manager = MagicMock()
         manager.__enter__.return_value = browser
-        with patch('playwright.sync_api.sync_playwright', return_value=manager):
+        playwright = types.ModuleType('playwright')
+        sync_api = types.ModuleType('playwright.sync_api')
+        sync_api.sync_playwright = lambda: manager
+        with patch.dict(sys.modules, {'playwright': playwright, 'playwright.sync_api': sync_api}):
             with self.assertRaisesRegex(RuntimeError, 'stop after launch'):
                 run_agent_task('fixture')
         browser.chromium.launch.assert_called_once_with(channel='chromium', headless=True)
