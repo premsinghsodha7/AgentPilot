@@ -1,6 +1,6 @@
 // Set to the full published commit containing agentpilot-setup before release.
 const GUIDED_RELEASE_SHA = '802cac129ab6e22b77dab3fea53a585602735b1b';
-const GUIDED_RELEASE_VERIFIED = true; // Public pinned archive tested with pipx on macOS arm64.
+const GUIDED_RELEASE_VERIFIED = false; // Exact release has not yet been tested with pipx on macOS.
 const setup = {
   mac: `brew install pipx ollama\npipx install https://github.com/premsinghsodha7/AgentPilot/archive/${GUIDED_RELEASE_SHA || 'RELEASE_COMMIT'}.zip\n~/.local/bin/agentpilot-setup`,
   linux: `python3 -m venv ~/.agentpilot/companion-venv\n~/.agentpilot/companion-venv/bin/python -m pip install --upgrade --force-reinstall https://github.com/premsinghsodha7/AgentPilot/archive/802cac129ab6e22b77dab3fea53a585602735b1b.zip\n~/.agentpilot/companion-venv/bin/python -m playwright install --no-shell chromium\n~/.agentpilot/companion-venv/bin/agentpilot-workbench --website`,
